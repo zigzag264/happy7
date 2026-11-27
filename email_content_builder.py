@@ -386,6 +386,35 @@ def _build_ball_hit_html(records):
     </table>'''
 
 
+def _pick_top_combos(rows, limit, pair_max=2, model_max=4):
+    """从已按优先级排序的组合中挑选 Top N，施加双重上限：
+
+    - 每个「模型+策略」最多出现 pair_max 次（默认 2）
+    - 每个模型（不分策略）最多出现 model_max 次（默认 4）
+
+    rows 每项含 keys：((model_id, strategy), (model_id, strategy))，
+    单条组合会同时占用其两个成员的配额。
+    """
+    top, pair_appear, model_appear = [], {}, {}
+    for r in rows:
+        if len(top) >= limit:
+            break
+        pair_inc, model_inc = {}, {}
+        for mid, strat in r["keys"]:
+            pair_inc[(mid, strat)] = pair_inc.get((mid, strat), 0) + 1
+            model_inc[mid] = model_inc.get(mid, 0) + 1
+        if any(pair_appear.get(k, 0) + inc > pair_max for k, inc in pair_inc.items()):
+            continue
+        if any(model_appear.get(m, 0) + inc > model_max for m, inc in model_inc.items()):
+            continue
+        for k, inc in pair_inc.items():
+            pair_appear[k] = pair_appear.get(k, 0) + inc
+        for m, inc in model_inc.items():
+            model_appear[m] = model_appear.get(m, 0) + inc
+        top.append(r)
+    return top
+
+
 def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
     """最佳组合 — 两两合并两个「模型+策略」的号码并去重,
     单期前区命中 >= front_threshold 球计 1 次,按次数取 Top N。
@@ -463,18 +492,8 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
             s["labels"].get(s["keys"][1], ""),
         ),
     )
-    # 每个「模型+策略」在 Top 列表中最多出现 2 次，避免同一强组霸榜
-    top, appearances = [], {}
-    for r in rows:
-        if len(top) >= limit:
-            break
-        if r["front_count"] <= 0:
-            break
-        if any(appearances.get(k, 0) >= 2 for k in r["keys"]):
-            continue
-        for k in r["keys"]:
-            appearances[k] = appearances.get(k, 0) + 1
-        top.append(r)
+    # 每个「模型+策略」最多出现 2 次、每个模型最多出现 4 次，避免同一强组霸榜
+    top = _pick_top_combos([r for r in rows if r["front_count"] > 0], limit)
     if not top:
         return (f'<p style="color:#94a3b8;font-size:11px;padding:10px">'
                 f'(暂无组合单期前区命中达到 {front_threshold} 球)</p>')
@@ -519,7 +538,7 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      两两合并号码并去重，单期前区总球数 ≥{front_threshold} 计 1 次 · 按次数/去重最高/单个模型最高排序取 Top {limit} · 每个模型+策略最多出现 2 次 · 每行一组，号码仅显示{target_text}前区未开奖预测，括号内为该组自身历史前区命中/期数
+      两两合并号码并去重，单期前区总球数 ≥{front_threshold} 计 1 次 · 按次数/去重最高/单个模型最高排序取 Top {limit} · 每个模型+策略最多出现 2 次、每个模型最多出现 4 次 · 每行一组，号码仅显示{target_text}前区未开奖预测，括号内为该组自身历史前区命中/期数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -608,7 +627,8 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
             tuple(s["labels"].get(k, "") for k in s["keys"]),
         ),
     )
-    top = [r for r in rows if r["count"] > 0][:limit]
+    # 每个「模型+策略」最多出现 2 次、每个模型最多出现 4 次，避免同一强组霸榜
+    top = _pick_top_combos([r for r in rows if r["count"] > 0], limit)
     if not top:
         return (f'<p style="color:#94a3b8;font-size:11px;padding:10px">'
                 f'(暂无组合单期覆盖 {threshold} 个蓝球)</p>')
@@ -653,7 +673,7 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      两组不同模型+策略后区蓝球合并去重，单期覆盖 {threshold} 个蓝球计 1 次 · 按次数取 Top {limit} · 每行一组，号码仅显示{target_text}后区未开奖预测，括号内为该组自身历史蓝球命中/期数及 {threshold} 蓝球全中次数
+      两组不同模型+策略后区蓝球合并去重，单期覆盖 {threshold} 个蓝球计 1 次 · 按次数取 Top {limit} · 每个模型+策略最多出现 2 次、每个模型最多出现 4 次 · 每行一组，号码仅显示{target_text}后区未开奖预测，括号内为该组自身历史蓝球命中/期数及 {threshold} 蓝球全中次数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -669,7 +689,8 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
 def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     """极3组合 — 沿用「最佳组合」的两两合并逻辑:
     合并两个不同「模型+策略」的前区、后区号码并各自去重,
-    单期「前区+后区」总命中 >= threshold 球计 1 次,按次数取 Top N。
+    单期「前区+后区」总命中 >= threshold 球计 1 次,前区去重命中 >= threshold
+    球另计 1 次,按总球数次数/去重最高/前区次数取 Top N。
     每个模型+策略下方用小字显示其最新未开奖预测。
     """
     records = hist.get("predictions_history", []) if hist else []
@@ -724,8 +745,6 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                 key_a = (mid_a, strat_a)
                 key_b = (mid_b, strat_b)
                 key = tuple(sorted([key_a, key_b]))
-                side_a_hits = len(front_a & actual_front) + len(back_a & actual_back)
-                side_b_hits = len(front_b & actual_front) + len(back_b & actual_back)
                 front_hits = len((front_a | front_b) & actual_front)
                 back_hits = len((back_a | back_b) & actual_back)
                 total_hits = front_hits + back_hits
@@ -734,37 +753,28 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                     s = stats[key] = {
                         "keys": key,
                         "labels": {key_a: label_a, key_b: label_b},
-                        "count": 0, "max_total": 0, "max_single": 0,
+                        "count": 0, "max_total": 0, "front_count": 0,
                         "total_hits": 0, "games": 0,
                     }
                 s["games"] += 1
                 s["total_hits"] += total_hits
                 s["max_total"] = max(s["max_total"], total_hits)
-                s["max_single"] = max(s["max_single"], side_a_hits, side_b_hits)
                 if total_hits >= threshold:
                     s["count"] += 1
+                if front_hits >= threshold:
+                    s["front_count"] += 1
 
     rows = sorted(
         stats.values(),
         key=lambda s: (
-            -s["count"], -s["max_total"], -s["max_single"],
+            -s["count"], -s["max_total"], -s["front_count"],
             -(s["total_hits"] / max(s["games"], 1)),
             s["labels"].get(s["keys"][0], ""),
             s["labels"].get(s["keys"][1], ""),
         ),
     )
-    # 每个「模型+策略」在 Top 列表中最多出现 2 次，避免同一强组霸榜
-    top, appearances = [], {}
-    for r in rows:
-        if len(top) >= limit:
-            break
-        if r["count"] <= 0:
-            break
-        if any(appearances.get(k, 0) >= 2 for k in r["keys"]):
-            continue
-        for k in r["keys"]:
-            appearances[k] = appearances.get(k, 0) + 1
-        top.append(r)
+    # 每个「模型+策略」最多出现 2 次、每个模型最多出现 4 次，避免同一强组霸榜
+    top = _pick_top_combos([r for r in rows if r["count"] > 0], limit)
     if not top:
         return (f'<p style="color:#94a3b8;font-size:11px;padding:10px">'
                 f'(暂无组合单期总命中达到 {threshold} 球)</p>')
@@ -807,12 +817,12 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
           <td style="{cell}">{blocks}</td>
           <td style="{cell}text-align:center;color:#475569">{r["count"]}次</td>
           <td style="{cell}text-align:center;color:#475569">{r["max_total"]}球</td>
-          <td style="{cell}text-align:center;color:#475569">{r["max_single"]}球</td>
+          <td style="{cell}text-align:center;color:#475569">{r["front_count"]}次</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      沿用最佳组合两两合并逻辑：两个不同「模型+策略」前区、后区号码各自去重，单期「前区+后区」总球数 ≥{threshold} 计 1 次 · 按次数/去重最高/单个模型最高排序取 Top {limit} · 每个模型+策略最多出现 2 次 · 每行一组，号码显示{target_text}前区+后区未开奖预测，括号内为该组自身历史总命中/期数及 ≥{threshold} 球次数
+      沿用最佳组合两两合并逻辑：两个不同「模型+策略」前区、后区号码各自去重，单期「前区+后区」总球数 ≥{threshold} 计 1 次、前区去重球数 ≥{threshold} 计 1 次 · 按总球数≥{threshold}次数/去重最高/前区≥{threshold}次数排序取 Top {limit} · 每个模型+策略最多出现 2 次、每个模型最多出现 4 次 · 每行一组，号码显示{target_text}前区+后区未开奖预测，括号内为该组自身历史总命中/期数及 ≥{threshold} 球次数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -820,7 +830,118 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         <th style="{head}text-align:left">组合与前区+后区预测</th>
         <th style="{head}text-align:center">总球数≥{threshold}</th>
         <th style="{head}text-align:center">去重最高</th>
-        <th style="{head}text-align:center">单个模型最高</th>
+        <th style="{head}text-align:center">前区≥{threshold}</th>
+      </tr></thead>
+      <tbody>{body}</tbody>
+    </table>'''
+
+
+def _build_heavenly_combo_html(hist, limit=None):
+    """天选组合 — 每期统计开奖号码中「仅被单个模型命中」的号码。
+
+    对每个开奖号码（前区 5 个 + 后区 2 个）统计命中它的不同模型数，
+    恰好被 1 个模型命中即为「天选」。按单期天选合计（前区+后区）
+    从高到低列出各期，并汇总全部期数的前区/后区天选总数。
+    """
+    records = hist.get("predictions_history", []) if hist else []
+    if not records:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
+
+    periods = []
+    grand_front = grand_back = 0
+    for rec in records:
+        actual = rec.get("actual_result") or {}
+        front_balls = actual.get("front_balls") or []
+        back_balls = actual.get("back_balls") or []
+        if not front_balls and not back_balls:
+            continue
+
+        # 每个开奖号码 -> 命中它的不同模型 {model_id: (model_id, model_name)}
+        front_models = {b: {} for b in front_balls}
+        back_models = {b: {} for b in back_balls}
+        for m in rec.get("models", []):
+            mid = m.get("model_id") or m.get("model_name", "—")
+            mname = m.get("model_name", "—")
+            for pred in m.get("predictions", []):
+                hr = pred.get("hit_result") or {}
+                for b in hr.get("front_hits", []):
+                    if b in front_models:
+                        front_models[b][mid] = mname
+                for b in hr.get("back_hits", []):
+                    if b in back_models:
+                        back_models[b][mid] = mname
+
+        # 天选：恰好被 1 个模型命中（0 个模型命中不算）
+        front_heaven = [(b, next(iter(front_models[b].items())))
+                        for b in front_balls if len(front_models[b]) == 1]
+        back_heaven = [(b, next(iter(back_models[b].items())))
+                       for b in back_balls if len(back_models[b]) == 1]
+
+        grand_front += len(front_heaven)
+        grand_back += len(back_heaven)
+        periods.append({
+            "period": str(rec.get("target_period", "")),
+            "front": front_heaven,
+            "back": back_heaven,
+            "total": len(front_heaven) + len(back_heaven),
+        })
+
+    if not periods:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无开奖结果可比对)</p>'
+
+    # 按单期天选合计从高到低排序；同分按前区多者优先（records 新→旧，稳定排序保持新期在前）
+    periods.sort(key=lambda p: (p["total"], len(p["front"])), reverse=True)
+    shown = periods if limit is None else periods[:limit]
+
+    def _heaven_balls(items, zone):
+        if not items:
+            return '<span style="color:#cbd5e1">—</span>'
+        parts = []
+        for ball, (mid, mname) in items:
+            short = _short_model_name(mid, mname)
+            parts.append(
+                f'{_ball(ball, zone, size=20, font_size=9)}'
+                f'<span style="font-size:9px;color:#64748b;margin:0 6px 0 2px;white-space:nowrap">{short}</span>'
+            )
+        return "".join(parts)
+
+    cell = "padding:5px 6px;font-size:10px;line-height:1.5;"
+    head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
+    body = ""
+    for i, p in enumerate(shown):
+        bg = _row_bg(i)
+        body += f'''
+        <tr style="background:{bg}">
+          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
+          <td style="{cell}text-align:center;color:#0f172a;font-weight:600">{p["period"]}</td>
+          <td style="{cell}">{_heaven_balls(p["front"], "front")}</td>
+          <td style="{cell}">{_heaven_balls(p["back"], "back")}</td>
+          <td style="{cell}text-align:center;color:#ef4444;font-weight:600">{len(p["front"])}</td>
+          <td style="{cell}text-align:center;color:#3b82f6;font-weight:600">{len(p["back"])}</td>
+          <td style="{cell}text-align:center;color:#475569;font-weight:700">{p["total"]}</td>
+        </tr>'''
+
+    limit_note = f"，仅列前 {len(shown)} 期" if limit is not None and len(shown) < len(periods) else ""
+    return f'''
+    <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
+      开奖号码中「仅被单个模型命中」的号码即为天选（前区+后区分别计数）· 按单期天选合计从高到低排序{limit_note}
+    </div>
+    <table style="width:100%;border-collapse:collapse;background:#f0f9ff;border:1px solid #e0f2fe;border-radius:10px;overflow:hidden;margin-bottom:10px">
+      <tr><td style="padding:8px 12px;font-size:11px;color:#0f172a">
+        累计天选 <b style="color:#ef4444">{grand_front}</b> 前区球 ·
+        <b style="color:#3b82f6">{grand_back}</b> 后区球
+        <span style="color:#94a3b8">（共 {len(periods)} 期）</span>
+      </td></tr>
+    </table>
+    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+      <thead><tr style="background:#f8fafc">
+        <th style="{head}text-align:center">#</th>
+        <th style="{head}text-align:center">期号</th>
+        <th style="{head}text-align:left">前区天选号</th>
+        <th style="{head}text-align:left">后区天选号</th>
+        <th style="{head}text-align:center">前区</th>
+        <th style="{head}text-align:center">后区</th>
+        <th style="{head}text-align:center">合计</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
@@ -1240,8 +1361,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         warnings: validate_data() 返回的警告列表
         generated_at: 生成时间字符串
         commit_info: 可选，push 通知的提交信息 dict，含 author / message / files / stat
-        inline_images: 可选列表。传入时折线图以 CID 内嵌（需发送层支持），
-                       不传则退回 data URI（便于预览）
+        inline_images: 可选列表，预留给内嵌图片（当前正文已无内嵌图片，保留以兼容调用方）
     """
     lh = data.get("lottery_history") or {}
     pred = data.get("ai_predictions") or {}
@@ -1308,14 +1428,12 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_history_ranking_html(hist, pred, limit=10)}
         {_SECTION.format("📈 模型分组统计 Top 10")}
         {_build_model_group_html(hist, limit=10)}
-        {_SECTION.format("📉 模型+策略命中趋势（近 10 期）")}
-        {_build_trend_chart_html(hist, periods=10, top_n=3, inline_images=inline_images)}
-        {_SECTION.format("🏅 最佳组合")}
-        {_build_best_combo_html(hist, pred, limit=10)}
         {_SECTION.format("🏅 最蓝组合")}
         {_build_best_blue_combo_html(hist, pred, limit=10)}
         {_SECTION.format("⚡ 极3组合")}
         {_build_extreme3_combo_html(hist, pred, limit=10)}
+        {_SECTION.format("✨ 天选组合")}
+        {_build_heavenly_combo_html(hist)}
         {_SECTION.format("🤖 AI 全部预测")}
         {_build_predictions_html(pred, latest_period, next_period, hist)}
       </div>
