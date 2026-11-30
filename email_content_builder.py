@@ -836,27 +836,29 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     </table>'''
 
 
-def _build_heavenly_combo_html(hist, limit=None):
-    """天选组合 — 每期统计开奖号码中「仅被单个模型命中」的号码。
+def _build_heavenly_combo_html(hist, limit=10):
+    """天选组合 — 按模型统计历史「仅被单个模型命中」的天选号码。
 
     对每个开奖号码（前区 5 个 + 后区 2 个）统计命中它的不同模型数，
-    恰好被 1 个模型命中即为「天选」。按单期天选合计（前区+后区）
-    从高到低列出各期，并汇总全部期数的前区/后区天选总数。
+    恰好被 1 个模型命中即为「天选」。按模型累计其唯一命中的前区/后区
+    号码数，按「前区+后区总数 → 后区总数 → 前区总数」降序取 Top N。
     """
     records = hist.get("predictions_history", []) if hist else []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
 
-    periods = []
+    model_stats = {}  # model_id -> {model, front, back}
     grand_front = grand_back = 0
+    period_count = 0
     for rec in records:
         actual = rec.get("actual_result") or {}
         front_balls = actual.get("front_balls") or []
         back_balls = actual.get("back_balls") or []
         if not front_balls and not back_balls:
             continue
+        period_count += 1
 
-        # 每个开奖号码 -> 命中它的不同模型 {model_id: (model_id, model_name)}
+        # 每个开奖号码 -> 命中它的不同模型 {model_id: model_name}
         front_models = {b: {} for b in front_balls}
         back_models = {b: {} for b in back_balls}
         for m in rec.get("models", []):
@@ -871,77 +873,63 @@ def _build_heavenly_combo_html(hist, limit=None):
                     if b in back_models:
                         back_models[b][mid] = mname
 
-        # 天选：恰好被 1 个模型命中（0 个模型命中不算）
-        front_heaven = [(b, next(iter(front_models[b].items())))
-                        for b in front_balls if len(front_models[b]) == 1]
-        back_heaven = [(b, next(iter(back_models[b].items())))
-                       for b in back_balls if len(back_models[b]) == 1]
+        # 天选：恰好被 1 个模型命中（0 个模型命中不算），累计到该模型
+        for b in front_balls:
+            if len(front_models[b]) == 1:
+                mid, mname = next(iter(front_models[b].items()))
+                s = model_stats.setdefault(mid, {"model": mname, "front": 0, "back": 0})
+                s["front"] += 1
+                grand_front += 1
+        for b in back_balls:
+            if len(back_models[b]) == 1:
+                mid, mname = next(iter(back_models[b].items()))
+                s = model_stats.setdefault(mid, {"model": mname, "front": 0, "back": 0})
+                s["back"] += 1
+                grand_back += 1
 
-        grand_front += len(front_heaven)
-        grand_back += len(back_heaven)
-        periods.append({
-            "period": str(rec.get("target_period", "")),
-            "front": front_heaven,
-            "back": back_heaven,
-            "total": len(front_heaven) + len(back_heaven),
-        })
+    if not model_stats:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无天选号码)</p>'
 
-    if not periods:
-        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无开奖结果可比对)</p>'
+    # 按 前区+后区总数 → 后区总数 → 前区总数 降序
+    rows = sorted(
+        model_stats.values(),
+        key=lambda s: (s["front"] + s["back"], s["back"], s["front"]),
+        reverse=True,
+    )[:limit]
 
-    # 按单期天选合计从高到低排序；同分按前区多者优先（records 新→旧，稳定排序保持新期在前）
-    periods.sort(key=lambda p: (p["total"], len(p["front"])), reverse=True)
-    shown = periods if limit is None else periods[:limit]
-
-    def _heaven_balls(items, zone):
-        if not items:
-            return '<span style="color:#cbd5e1">—</span>'
-        parts = []
-        for ball, (mid, mname) in items:
-            short = _short_model_name(mid, mname)
-            parts.append(
-                f'{_ball(ball, zone, size=20, font_size=9)}'
-                f'<span style="font-size:9px;color:#64748b;margin:0 6px 0 2px;white-space:nowrap">{short}</span>'
-            )
-        return "".join(parts)
-
-    cell = "padding:5px 6px;font-size:10px;line-height:1.5;"
+    cell = "padding:5px 6px;font-size:11px;line-height:1.5;"
     head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
     body = ""
-    for i, p in enumerate(shown):
+    for i, s in enumerate(rows):
         bg = _row_bg(i)
+        total = s["front"] + s["back"]
         body += f'''
         <tr style="background:{bg}">
           <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{cell}text-align:center;color:#0f172a;font-weight:600">{p["period"]}</td>
-          <td style="{cell}">{_heaven_balls(p["front"], "front")}</td>
-          <td style="{cell}">{_heaven_balls(p["back"], "back")}</td>
-          <td style="{cell}text-align:center;color:#ef4444;font-weight:600">{len(p["front"])}</td>
-          <td style="{cell}text-align:center;color:#3b82f6;font-weight:600">{len(p["back"])}</td>
-          <td style="{cell}text-align:center;color:#475569;font-weight:700">{p["total"]}</td>
+          <td style="{cell}font-weight:600;color:#0f172a">{s["model"]}</td>
+          <td style="{cell}text-align:center;color:#475569;font-weight:700">{total}球</td>
+          <td style="{cell}text-align:center;color:#3b82f6;font-weight:600">{s["back"]}球</td>
+          <td style="{cell}text-align:center;color:#ef4444;font-weight:600">{s["front"]}球</td>
         </tr>'''
 
-    limit_note = f"，仅列前 {len(shown)} 期" if limit is not None and len(shown) < len(periods) else ""
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      开奖号码中「仅被单个模型命中」的号码即为天选（前区+后区分别计数）· 按单期天选合计从高到低排序{limit_note}
+      开奖号码中「仅被单个模型命中」的号码即为天选 · 按模型累计其唯一命中的前区/后区号码数，按 前区+后区总数 → 后区总数 → 前区总数 降序取 Top {limit}
     </div>
     <table style="width:100%;border-collapse:collapse;background:#f0f9ff;border:1px solid #e0f2fe;border-radius:10px;overflow:hidden;margin-bottom:10px">
       <tr><td style="padding:8px 12px;font-size:11px;color:#0f172a">
         累计天选 <b style="color:#ef4444">{grand_front}</b> 前区球 ·
         <b style="color:#3b82f6">{grand_back}</b> 后区球
-        <span style="color:#94a3b8">（共 {len(periods)} 期）</span>
+        <span style="color:#94a3b8">（共 {period_count} 期）</span>
       </td></tr>
     </table>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
         <th style="{head}text-align:center">#</th>
-        <th style="{head}text-align:center">期号</th>
-        <th style="{head}text-align:left">前区天选号</th>
-        <th style="{head}text-align:left">后区天选号</th>
-        <th style="{head}text-align:center">前区</th>
-        <th style="{head}text-align:center">后区</th>
-        <th style="{head}text-align:center">合计</th>
+        <th style="{head}text-align:left">模型</th>
+        <th style="{head}text-align:center">前区+后区总数</th>
+        <th style="{head}text-align:center">后区总数</th>
+        <th style="{head}text-align:center">前区总数</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
