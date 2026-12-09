@@ -658,7 +658,7 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
         gs = group_stats.get(key)
         stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · 全中{gs["full"]}次）</span>'
                 if gs else "")
-        return f'<span style="color:#3b82f6">后 {backs}</span>{stat}'
+        return f'<span style="color:#3b82f6">{backs}</span>{stat}'
 
     target_period = (pred or {}).get("target_period", "")
     target_text = f"第 {target_period} 期" if target_period else "最新一期"
@@ -668,25 +668,29 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
     body = ""
     for i, r in enumerate(top):
         bg = _row_bg(i)
-        blocks = ""
         # 组内按各自命中总球数降序，球数高的排上方
         ordered = sorted(
             r["keys"],
             key=lambda k: (-group_stats.get(k, {}).get("total", 0), r["labels"].get(k, "")),
         )
+        # 用两列嵌套表格，使上下两行的蓝球号码竖直对齐
+        row_html = ""
         for idx, key in enumerate(ordered):
             label = r["labels"].get(key, "—")
             mini = _mini(current.get(key), key)
-            prefix = "+ " if idx else ""
-            margin = "margin-top:2px;" if idx else ""
-            blocks += f'''
-            <div style="font-weight:600;color:#0f172a;white-space:nowrap;{margin}">{prefix}{label}<span style="margin-left:5px;font-weight:400">{mini}</span></div>'''
+            top = "padding-top:2px;" if idx else ""
+            row_html += f'''
+              <tr>
+                <td style="{top}padding-right:8px;font-weight:600;color:#0f172a;white-space:nowrap;vertical-align:top">{label}</td>
+                <td style="{top}font-weight:400;white-space:nowrap;vertical-align:top">{mini}</td>
+              </tr>'''
+        blocks = f'<table style="border-collapse:collapse;width:100%">{row_html}</table>'
         body += f'''
         <tr style="background:{bg}">
-          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{cell}">{blocks}</td>
-          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569">{r["total"]}球 / {r["games"]}期</td>
+          <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
+          <td style="{cell}vertical-align:middle">{blocks}</td>
+          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle">{r["count"]}次</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["total"]}球 / {r["games"]}期</td>
         </tr>'''
 
     return f'''
