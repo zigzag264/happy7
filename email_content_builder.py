@@ -810,16 +810,33 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         return (f'<p style="color:#94a3b8;font-size:11px;padding:10px">'
                 f'(暂无组合单期总命中达到 {threshold} 球)</p>')
 
-    def _mini(group, key):
+    def _mini(group, key, other_group=None):
         if not group:
             return '<span style="color:#94a3b8">暂无最新预测</span>'
-        fronts = " ".join(group.get("front_balls", []))
-        backs = " ".join(group.get("back_balls", []))
+        gf = set(group.get("front_balls", []))
+        gb = set(group.get("back_balls", []))
+        of = set(other_group.get("front_balls", [])) if other_group else set()
+        ob = set(other_group.get("back_balls", [])) if other_group else set()
+        # 与对方相同的号码放在最前，| 后接本组独有号码
+        shared = ""
+        if gf & of:
+            shared += f'<span style="color:#ef4444">{" ".join(sorted(gf & of))}</span> '
+        if gb & ob:
+            shared += f'<span style="color:#3b82f6">{" ".join(sorted(gb & ob))}</span>'
+        own = ""
+        if gf - of:
+            own += f'<span style="color:#ef4444">{" ".join(sorted(gf - of))}</span> '
+        if gb - ob:
+            own += f'<span style="color:#3b82f6">{" ".join(sorted(gb - ob))}</span>'
+        shared, own = shared.strip(), own.strip()
+        if shared and own:
+            nums = f'{shared} <span style="color:#94a3b8">|</span> {own}'
+        else:
+            nums = shared or own
         gs = group_stats.get(key)
         stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · '
                 f'≥{threshold}球{gs["full"]}次）</span>' if gs else "")
-        return (f'<span style="color:#ef4444">{fronts}</span> '
-                f'<span style="color:#3b82f6">{backs}</span>{stat}')
+        return f'{nums}{stat}'
 
     target_period = (pred or {}).get("target_period", "")
     target_text = f"第 {target_period} 期" if target_period else "最新一期"
@@ -844,7 +861,9 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         row_html = ""
         for idx, key in enumerate(ordered):
             label = r["labels"].get(key, "—")
-            mini = _mini(current.get(key), key)
+            other_key = ordered[1 - idx] if len(ordered) > 1 else None
+            mini = _mini(current.get(key), key,
+                         current.get(other_key) if other_key else None)
             top_pad = "padding-top:2px;" if idx else ""
             row_html += f'''
               <tr>
