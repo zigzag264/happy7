@@ -817,22 +817,17 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         gb = set(group.get("back_balls", []))
         of = set(other_group.get("front_balls", [])) if other_group else set()
         ob = set(other_group.get("back_balls", [])) if other_group else set()
-        # 与对方相同的号码放在最前，| 后接本组独有号码
-        shared = ""
-        if gf & of:
-            shared += f'<span style="color:#ef4444">{" ".join(sorted(gf & of))}</span> '
-        if gb & ob:
-            shared += f'<span style="color:#3b82f6">{" ".join(sorted(gb & ob))}</span>'
-        own = ""
-        if gf - of:
-            own += f'<span style="color:#ef4444">{" ".join(sorted(gf - of))}</span> '
-        if gb - ob:
-            own += f'<span style="color:#3b82f6">{" ".join(sorted(gb - ob))}</span>'
-        shared, own = shared.strip(), own.strip()
-        if shared and own:
-            nums = f'{shared} <span style="color:#94a3b8">|</span> {own}'
+        # 红区整体在前（与对方相同的号码优先），蓝球整体放在红区之后
+        front = sorted(gf & of) + sorted(gf - of)
+        back = sorted(gb & ob) + sorted(gb - ob)
+        front_html = (f'<span style="color:#ef4444">{" ".join(front)}</span>'
+                      if front else "")
+        back_html = (f'<span style="color:#3b82f6">{" ".join(back)}</span>'
+                     if back else "")
+        if front_html and back_html:
+            nums = f'{front_html} <span style="color:#94a3b8">|</span> {back_html}'
         else:
-            nums = shared or own
+            nums = front_html or back_html
         gs = group_stats.get(key)
         stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · '
                 f'≥{threshold}球{gs["full"]}次）</span>' if gs else "")
