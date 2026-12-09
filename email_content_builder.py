@@ -203,8 +203,8 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         ),
     )
 
-    cell = "padding:4px 8px;font-size:11px;line-height:1.5;"
-    head = "padding:6px 8px;font-size:10px;color:#1e40af;font-weight:700;"
+    cell = "padding:3px 4px;font-size:10px;line-height:1.3;white-space:nowrap;"
+    head = "padding:3px 4px;font-size:9px;color:#1e40af;font-weight:700;white-space:nowrap;"
     body = ""
     for mi, m in enumerate(models):
         preds = m.get("predictions", [])
@@ -223,8 +223,8 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
             </tr>'''
             continue
         for i, g in enumerate(preds, 1):
-            fronts = "".join(_ball(b, "front") for b in g.get("front_balls", []))
-            backs = "".join(_ball(b, "back") for b in g.get("back_balls", []))
+            fronts = "".join(_ball(b, "front", size=16, font_size=8) for b in g.get("front_balls", []))
+            backs = "".join(_ball(b, "back", size=16, font_size=8) for b in g.get("back_balls", []))
             bg = "#ffffff" if i % 2 == 1 else "#f8fafc"
             first = (i == 1)
             row_sep = sep if first else ""
@@ -240,13 +240,13 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               {model_cell}
               <td style="{cell}width:34px;text-align:center;color:#3b82f6;font-weight:700;font-size:10px{row_sep}">G{g.get("group_id", i)}</td>
               <td style="{cell}font-weight:600;color:#0f172a;white-space:nowrap{row_sep}">{g.get("strategy", "—")}</td>
-              <td style="{cell}white-space:nowrap{row_sep}">{fronts}<span style="color:#94a3b8;margin:0 3px">|</span>{backs}</td>
+              <td style="{cell}white-space:nowrap{row_sep}">{fronts}<span style="color:#94a3b8;margin:0 1px">|</span>{backs}</td>
               <td style="{cell}text-align:center;color:#ef4444;font-weight:600{row_sep}">{front_ok}球</td>
               <td style="{cell}text-align:center;color:#3b82f6;font-weight:600{row_sep}">{back_ok}球</td>
             </tr>'''
     return f'''
     {warn}
-    <div style="font-size:11px;color:#64748b;margin-bottom:8px">
+    <div style="font-size:10px;color:#64748b;margin-bottom:8px">
       目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 后两列为各「模型+策略」历史累计预测正确的前区/后区球数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
@@ -254,7 +254,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         <th style="{head}text-align:left">模型</th>
         <th style="{head}text-align:center;width:34px">组</th>
         <th style="{head}text-align:left">策略</th>
-        <th style="{head}text-align:left">号码（前区 | 后区）</th>
+        <th style="{head}text-align:left">号码（前区|后区）</th>
         <th style="{head}text-align:center">前区正确</th>
         <th style="{head}text-align:center">后区正确</th>
       </tr></thead>
