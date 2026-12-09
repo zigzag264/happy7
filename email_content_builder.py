@@ -330,12 +330,13 @@ def _collect_ranking_stats(records):
                         "total": 0, "best": 0, "games": 0,
                         "current": 0, "currentFront": 0, "backHit": 0,
                         "frontHits": "", "backHits": "", "totalFront": 0, "totalBack": 0,
-                        "maxFront": 0,
+                        "maxFront": 0, "balls": 0,
                     }
                 total = hr.get("total_hits", 0)
                 front = hr.get("front_hit_count", 0)
                 back = hr.get("back_hit_count", 0)
                 s["total"] += total
+                s["balls"] += len(pred.get("front_balls", [])) + len(pred.get("back_balls", []))
                 s["games"] += 1
                 s["totalFront"] += front
                 s["totalBack"] += back
@@ -913,8 +914,16 @@ def _build_history_ranking_html(hist, pred=None, limit=10):
             current[(m.get("model_id"), g.get("strategy"))] = g
     group_map = _build_group_map(pred)
 
-    # 按 总球数 → 累计后区 排序
-    hist_arr = sorted(stats.values(), key=lambda x: (x["total"], x["totalBack"]), reverse=True)
+    # 准确率 = 历史总命中 / 历史总球数（每期前区5 + 后区2 = 7 球）
+    def _accuracy(x):
+        return x["total"] / x["balls"] if x["balls"] else 0.0
+
+    # 按 准确率 → 总命中 → 期数 → 累计后区 排序
+    hist_arr = sorted(
+        stats.values(),
+        key=lambda x: (_accuracy(x), x["total"], x["games"], x["totalBack"]),
+        reverse=True,
+    )
     hist_top = hist_arr[:limit]
 
     rows = ""
@@ -940,6 +949,7 @@ def _build_history_ranking_html(hist, pred=None, limit=10):
           <td style="{dense_cell}text-align:center;color:#475569">{r["totalFront"]}</td>
           <td style="{dense_cell}text-align:center;color:#3b82f6;font-weight:600">{r["totalBack"]}</td>
           <td style="{dense_cell}text-align:center;color:#475569">{r["games"]}</td>
+          <td style="{dense_cell}text-align:center;color:#0f766e;font-weight:700">{_accuracy(r) * 100:.1f}%</td>
         </tr>'''
 
     return f'''
@@ -952,6 +962,7 @@ def _build_history_ranking_html(hist, pred=None, limit=10):
         <th style="{dense_head}text-align:center">累计前</th>
         <th style="{dense_head}text-align:center">累计后</th>
         <th style="{dense_head}text-align:center">期数</th>
+        <th style="{dense_head}text-align:center" title="历史总命中 / 历史总球数（每期前区5+后区2=7球）">准确率</th>
       </tr></thead>
       <tbody>{rows}</tbody>
     </table>'''
@@ -1330,7 +1341,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_ball_hit_html(hist.get("predictions_history", []))}
         {_SECTION.format("🏆 最新一期 Top 8")}
         {_build_latest_ranking_html(hist, limit=8)}
-        {_SECTION.format("📈 历史累计排行 Top 8")}
+        {_SECTION.format("📈 历史累计排行 Top 8（按准确率）")}
         {_build_history_ranking_html(hist, pred, limit=8)}
         {_SECTION.format("📈 模型分组统计 Top 8")}
         {_build_model_group_html(hist, limit=8)}
