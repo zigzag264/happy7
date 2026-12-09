@@ -658,35 +658,46 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
         gs = group_stats.get(key)
         stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · 全中{gs["full"]}次）</span>'
                 if gs else "")
-        return f'<span style="color:#3b82f6">后 {backs}</span>{stat}'
+        return f'<span style="color:#3b82f6">{backs}</span>{stat}'
 
     target_period = (pred or {}).get("target_period", "")
     target_text = f"第 {target_period} 期" if target_period else "最新一期"
 
     cell = "padding:5px 6px;font-size:10px;line-height:1.5;"
     head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
+    # 统一标签列宽度（按所有行最长标签估算），使所有行的蓝球号码竖直对齐
+    def _label_px(s):
+        return sum(10 if ord(ch) > 0x2E80 else 6 for ch in s)
+    label_w = max(
+        (_label_px(r["labels"].get(k, "—")) for r in top for k in r["keys"]),
+        default=40,
+    ) + 10
     body = ""
     for i, r in enumerate(top):
         bg = _row_bg(i)
-        blocks = ""
         # 组内按各自命中总球数降序，球数高的排上方
         ordered = sorted(
             r["keys"],
             key=lambda k: (-group_stats.get(k, {}).get("total", 0), r["labels"].get(k, "")),
         )
+        # 用两列嵌套表格，使所有行的蓝球号码竖直对齐
+        row_html = ""
         for idx, key in enumerate(ordered):
             label = r["labels"].get(key, "—")
             mini = _mini(current.get(key), key)
-            prefix = "+ " if idx else ""
-            margin = "margin-top:2px;" if idx else ""
-            blocks += f'''
-            <div style="font-weight:600;color:#0f172a;white-space:nowrap;{margin}">{prefix}{label}<span style="margin-left:5px;font-weight:400">{mini}</span></div>'''
+            top_pad = "padding-top:2px;" if idx else ""
+            row_html += f'''
+              <tr>
+                <td style="{top_pad}width:{label_w}px;padding-right:8px;font-weight:600;color:#0f172a;white-space:nowrap;vertical-align:top">{label}</td>
+                <td style="{top_pad}font-weight:400;white-space:nowrap;vertical-align:top">{mini}</td>
+              </tr>'''
+        blocks = f'<table style="border-collapse:collapse;width:100%;table-layout:fixed">{row_html}</table>'
         body += f'''
         <tr style="background:{bg}">
-          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{cell}">{blocks}</td>
-          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569">{r["total"]}球 / {r["games"]}期</td>
+          <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
+          <td style="{cell}vertical-align:middle">{blocks}</td>
+          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle">{r["count"]}次</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["total"]}球 / {r["games"]}期</td>
         </tr>'''
 
     return f'''
@@ -782,11 +793,13 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                 if front_hits >= threshold:
                     s["front_count"] += 1
 
+    # 排序：总球数≥3次数+前区≥3次数之和 → 总球数≥3次数 → 前区≥3次数（均降序）
     rows = sorted(
         stats.values(),
         key=lambda s: (
-            -s["count"], -s["max_total"], -s["front_count"],
-            -(s["total_hits"] / max(s["games"], 1)),
+            -(s["count"] + s["front_count"]),
+            -s["count"],
+            -s["front_count"],
             s["labels"].get(s["keys"][0], ""),
             s["labels"].get(s["keys"][1], ""),
         ),
@@ -805,14 +818,21 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         gs = group_stats.get(key)
         stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · '
                 f'≥{threshold}球{gs["full"]}次）</span>' if gs else "")
-        return (f'<span style="color:#ef4444">前 {fronts}</span> '
-                f'<span style="color:#3b82f6">后 {backs}</span>{stat}')
+        return (f'<span style="color:#ef4444">{fronts}</span> '
+                f'<span style="color:#3b82f6">{backs}</span>{stat}')
 
     target_period = (pred or {}).get("target_period", "")
     target_text = f"第 {target_period} 期" if target_period else "最新一期"
 
     cell = "padding:5px 6px;font-size:10px;line-height:1.5;"
     head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
+    # 统一标签列宽度，使所有行的号码竖直对齐
+    def _label_px(s):
+        return sum(10 if ord(ch) > 0x2E80 else 6 for ch in s)
+    label_w = max(
+        (_label_px(r["labels"].get(k, "—")) for r in top for k in r["keys"]),
+        default=40,
+    ) + 10
     body = ""
     for i, r in enumerate(top):
         bg = _row_bg(i)
@@ -821,21 +841,24 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
             r["keys"],
             key=lambda k: (-group_stats.get(k, {}).get("total", 0), r["labels"].get(k, "")),
         )
-        blocks = ""
+        row_html = ""
         for idx, key in enumerate(ordered):
             label = r["labels"].get(key, "—")
             mini = _mini(current.get(key), key)
-            prefix = "+ " if idx else ""
-            margin = "margin-top:2px;" if idx else ""
-            blocks += f'''
-            <div style="font-weight:600;color:#0f172a;white-space:nowrap;{margin}">{prefix}{label}<span style="margin-left:5px;font-weight:400">{mini}</span></div>'''
+            top_pad = "padding-top:2px;" if idx else ""
+            row_html += f'''
+              <tr>
+                <td style="{top_pad}width:{label_w}px;padding-right:8px;font-weight:600;color:#0f172a;white-space:nowrap;vertical-align:top">{label}</td>
+                <td style="{top_pad}font-weight:400;white-space:nowrap;vertical-align:top">{mini}</td>
+              </tr>'''
+        blocks = f'<table style="border-collapse:collapse;width:100%;table-layout:fixed">{row_html}</table>'
         body += f'''
         <tr style="background:{bg}">
-          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{cell}">{blocks}</td>
-          <td style="{cell}text-align:center;color:#475569">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569">{r["max_total"]}球</td>
-          <td style="{cell}text-align:center;color:#475569">{r["front_count"]}次</td>
+          <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
+          <td style="{cell}vertical-align:middle">{blocks}</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["count"]}次</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["max_total"]}球</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["front_count"]}次</td>
         </tr>'''
 
     return f'''
