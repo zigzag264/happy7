@@ -663,8 +663,8 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
     target_period = (pred or {}).get("target_period", "")
     target_text = f"第 {target_period} 期" if target_period else "最新一期"
 
-    cell = "padding:5px 6px;font-size:10px;line-height:1.5;"
-    head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
+    cell = "padding:4px 5px;font-size:10px;line-height:1.4;"
+    head = "padding:4px 5px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;white-space:nowrap;"
     # 统一标签列宽度（按所有行最长标签估算），使所有行的蓝球号码竖直对齐
     def _label_px(s):
         return sum(10 if ord(ch) > 0x2E80 else 6 for ch in s)
@@ -696,8 +696,8 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
         <tr style="background:{bg}">
           <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
           <td style="{cell}vertical-align:middle">{blocks}</td>
-          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569;vertical-align:middle">{r["total"]}球 / {r["games"]}期</td>
+          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle;white-space:nowrap">{r["count"]}次</td>
+          <td style="{cell}text-align:center;color:#475569;vertical-align:middle;white-space:nowrap">{r["total"]}球/{r["games"]}期</td>
         </tr>'''
 
     return f'''
@@ -709,7 +709,7 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
         <th style="{head}text-align:center">#</th>
         <th style="{head}text-align:left">组合与后区预测</th>
         <th style="{head}text-align:center">{threshold}蓝球次数</th>
-        <th style="{head}text-align:center">累计蓝球 / 期数</th>
+        <th style="{head}text-align:center">累计蓝球/期数</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
