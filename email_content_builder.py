@@ -836,18 +836,18 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     </table>'''
 
 
-def _build_heavenly_combo_html(hist, limit=10):
-    """天选组合 — 按模型统计历史「仅被单个模型命中」的天选号码。
+def _build_heavenly_combo_html(hist, limit=6):
+    """天选组合 — 按「模型+策略」统计历史「仅被单个模型+策略命中」的天选号码。
 
-    对每个开奖号码（前区 5 个 + 后区 2 个）统计命中它的不同模型数，
-    恰好被 1 个模型命中即为「天选」。按模型累计其唯一命中的前区/后区
-    号码数，按「前区+后区总数 → 后区总数 → 前区总数」降序取 Top N。
+    对每个开奖号码（前区 5 个 + 后区 2 个）统计命中它的不同「模型+策略」数，
+    恰好被 1 个「模型+策略」命中即为「天选」。按「模型+策略」累计其唯一命中的
+    前区/后区号码数，按「前区+后区总数 → 后区总数 → 前区总数」降序取 Top N。
     """
     records = hist.get("predictions_history", []) if hist else []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
 
-    model_stats = {}  # model_id -> {model, front, back}
+    combo_stats = {}  # (model_id, strategy) -> {model, strategy, front, back}
     grand_front = grand_back = 0
     period_count = 0
     for rec in records:
@@ -858,41 +858,47 @@ def _build_heavenly_combo_html(hist, limit=10):
             continue
         period_count += 1
 
-        # 每个开奖号码 -> 命中它的不同模型 {model_id: model_name}
-        front_models = {b: {} for b in front_balls}
-        back_models = {b: {} for b in back_balls}
+        # 每个开奖号码 -> 命中它的不同「模型+策略」 {(model_id, strategy): model_name}
+        front_units = {b: {} for b in front_balls}
+        back_units = {b: {} for b in back_balls}
         for m in rec.get("models", []):
             mid = m.get("model_id") or m.get("model_name", "—")
             mname = m.get("model_name", "—")
             for pred in m.get("predictions", []):
+                strategy = pred.get("strategy") or "—"
+                key = (mid, strategy)
                 hr = pred.get("hit_result") or {}
                 for b in hr.get("front_hits", []):
-                    if b in front_models:
-                        front_models[b][mid] = mname
+                    if b in front_units:
+                        front_units[b][key] = mname
                 for b in hr.get("back_hits", []):
-                    if b in back_models:
-                        back_models[b][mid] = mname
+                    if b in back_units:
+                        back_units[b][key] = mname
 
-        # 天选：恰好被 1 个模型命中（0 个模型命中不算），累计到该模型
+        # 天选：恰好被 1 个「模型+策略」命中（0 个不算），累计到该模型+策略
         for b in front_balls:
-            if len(front_models[b]) == 1:
-                mid, mname = next(iter(front_models[b].items()))
-                s = model_stats.setdefault(mid, {"model": mname, "front": 0, "back": 0})
+            if len(front_units[b]) == 1:
+                key, mname = next(iter(front_units[b].items()))
+                s = combo_stats.setdefault(
+                    key, {"model": mname, "strategy": key[1], "front": 0, "back": 0}
+                )
                 s["front"] += 1
                 grand_front += 1
         for b in back_balls:
-            if len(back_models[b]) == 1:
-                mid, mname = next(iter(back_models[b].items()))
-                s = model_stats.setdefault(mid, {"model": mname, "front": 0, "back": 0})
+            if len(back_units[b]) == 1:
+                key, mname = next(iter(back_units[b].items()))
+                s = combo_stats.setdefault(
+                    key, {"model": mname, "strategy": key[1], "front": 0, "back": 0}
+                )
                 s["back"] += 1
                 grand_back += 1
 
-    if not model_stats:
+    if not combo_stats:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无天选号码)</p>'
 
     # 按 前区+后区总数 → 后区总数 → 前区总数 降序
     rows = sorted(
-        model_stats.values(),
+        combo_stats.values(),
         key=lambda s: (s["front"] + s["back"], s["back"], s["front"]),
         reverse=True,
     )[:limit]
@@ -907,6 +913,7 @@ def _build_heavenly_combo_html(hist, limit=10):
         <tr style="background:{bg}">
           <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
           <td style="{cell}font-weight:600;color:#0f172a">{s["model"]}</td>
+          <td style="{cell}color:#475569">{s["strategy"]}</td>
           <td style="{cell}text-align:center;color:#475569;font-weight:700">{total}球</td>
           <td style="{cell}text-align:center;color:#3b82f6;font-weight:600">{s["back"]}球</td>
           <td style="{cell}text-align:center;color:#ef4444;font-weight:600">{s["front"]}球</td>
@@ -914,7 +921,7 @@ def _build_heavenly_combo_html(hist, limit=10):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      开奖号码中「仅被单个模型命中」的号码即为天选 · 按模型累计其唯一命中的前区/后区号码数，按 前区+后区总数 → 后区总数 → 前区总数 降序取 Top {limit}
+      开奖号码中「仅被单个模型+策略命中」的号码即为天选 · 按「模型+策略」累计其唯一命中的前区/后区号码数，按 前区+后区总数 → 后区总数 → 前区总数 降序取 Top {limit}
     </div>
     <table style="width:100%;border-collapse:collapse;background:#f0f9ff;border:1px solid #e0f2fe;border-radius:10px;overflow:hidden;margin-bottom:10px">
       <tr><td style="padding:8px 12px;font-size:11px;color:#0f172a">
@@ -927,6 +934,7 @@ def _build_heavenly_combo_html(hist, limit=10):
       <thead><tr style="background:#f8fafc">
         <th style="{head}text-align:center">#</th>
         <th style="{head}text-align:left">模型</th>
+        <th style="{head}text-align:left">策略</th>
         <th style="{head}text-align:center">前区+后区总数</th>
         <th style="{head}text-align:center">后区总数</th>
         <th style="{head}text-align:center">前区总数</th>
@@ -1420,8 +1428,8 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_best_blue_combo_html(hist, pred, limit=10)}
         {_SECTION.format("⚡ 极3组合")}
         {_build_extreme3_combo_html(hist, pred, limit=10)}
-        {_SECTION.format("✨ 天选组合")}
-        {_build_heavenly_combo_html(hist)}
+        {_SECTION.format("✨ 天选组合 Top 6")}
+        {_build_heavenly_combo_html(hist, limit=6)}
         {_SECTION.format("🤖 AI 全部预测")}
         {_build_predictions_html(pred, latest_period, next_period, hist)}
       </div>
