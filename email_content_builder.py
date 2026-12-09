@@ -175,6 +175,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         return m.get("model_id") or m.get("model_name", "—")
 
     model_totals = {}
+    strategy_totals = {}  # (model_id, strategy) -> 历史累计预测正确的前区/后区球数
     for rec in (hist or {}).get("predictions_history", []) or []:
         for m in rec.get("models", []):
             s = model_totals.setdefault(_mid(m), {"total": 0, "back": 0})
@@ -182,8 +183,15 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
                 hr = group.get("hit_result")
                 if not hr:
                     continue
-                s["total"] += hr.get("total_hits", 0)
-                s["back"] += hr.get("back_hit_count", 0)
+                front = hr.get("front_hit_count", 0)
+                back = hr.get("back_hit_count", 0)
+                total = hr.get("total_hits", 0)
+                s["total"] += total
+                s["back"] += back
+                key = (_mid(m), group.get("strategy") or "—")
+                st = strategy_totals.setdefault(key, {"front": 0, "back": 0})
+                st["front"] += front
+                st["back"] += back
 
     original_order = {_mid(m): i for i, m in enumerate(pred["models"])}
     models = sorted(
@@ -210,6 +218,8 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
               <td style="{cell}color:#94a3b8{sep}">暂无预测</td>
               <td style="{cell}color:#94a3b8{sep}">—</td>
+              <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
+              <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
             </tr>'''
             continue
         for i, g in enumerate(preds, 1):
@@ -218,6 +228,9 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
             bg = "#ffffff" if i % 2 == 1 else "#f8fafc"
             first = (i == 1)
             row_sep = sep if first else ""
+            st = strategy_totals.get((_mid(m), g.get("strategy") or "—"), {})
+            front_ok = st.get("front", 0)
+            back_ok = st.get("back", 0)
             model_cell = ""
             if first:
                 model_cell = (f'<td rowspan="{span}" style="{cell}font-weight:700;color:#1e40af;'
@@ -228,11 +241,13 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}width:34px;text-align:center;color:#3b82f6;font-weight:700;font-size:10px{row_sep}">G{g.get("group_id", i)}</td>
               <td style="{cell}font-weight:600;color:#0f172a;white-space:nowrap{row_sep}">{g.get("strategy", "—")}</td>
               <td style="{cell}white-space:nowrap{row_sep}">{fronts}<span style="color:#94a3b8;margin:0 3px">|</span>{backs}</td>
+              <td style="{cell}text-align:center;color:#ef4444;font-weight:600{row_sep}">{front_ok}球</td>
+              <td style="{cell}text-align:center;color:#3b82f6;font-weight:600{row_sep}">{back_ok}球</td>
             </tr>'''
     return f'''
     {warn}
     <div style="font-size:11px;color:#64748b;margin-bottom:8px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])}
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 后两列为各「模型+策略」历史累计预测正确的前区/后区球数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#eff6ff">
@@ -240,6 +255,8 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         <th style="{head}text-align:center;width:34px">组</th>
         <th style="{head}text-align:left">策略</th>
         <th style="{head}text-align:left">号码（前区 | 后区）</th>
+        <th style="{head}text-align:center">前区正确</th>
+        <th style="{head}text-align:center">后区正确</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
@@ -836,113 +853,6 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     </table>'''
 
 
-def _build_heavenly_combo_html(hist, limit=6):
-    """天选组合 — 按「模型+策略」统计历史「仅被单个模型+策略命中」的天选号码。
-
-    对每个开奖号码（前区 5 个 + 后区 2 个）统计命中它的不同「模型+策略」数，
-    恰好被 1 个「模型+策略」命中即为「天选」。按「模型+策略」累计其唯一命中的
-    前区/后区号码数，按「前区+后区总数 → 后区总数 → 前区总数」降序取 Top N。
-    """
-    records = hist.get("predictions_history", []) if hist else []
-    if not records:
-        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
-
-    combo_stats = {}  # (model_id, strategy) -> {model, strategy, front, back}
-    grand_front = grand_back = 0
-    period_count = 0
-    for rec in records:
-        actual = rec.get("actual_result") or {}
-        front_balls = actual.get("front_balls") or []
-        back_balls = actual.get("back_balls") or []
-        if not front_balls and not back_balls:
-            continue
-        period_count += 1
-
-        # 每个开奖号码 -> 命中它的不同「模型+策略」 {(model_id, strategy): model_name}
-        front_units = {b: {} for b in front_balls}
-        back_units = {b: {} for b in back_balls}
-        for m in rec.get("models", []):
-            mid = m.get("model_id") or m.get("model_name", "—")
-            mname = m.get("model_name", "—")
-            for pred in m.get("predictions", []):
-                strategy = pred.get("strategy") or "—"
-                key = (mid, strategy)
-                hr = pred.get("hit_result") or {}
-                for b in hr.get("front_hits", []):
-                    if b in front_units:
-                        front_units[b][key] = mname
-                for b in hr.get("back_hits", []):
-                    if b in back_units:
-                        back_units[b][key] = mname
-
-        # 天选：恰好被 1 个「模型+策略」命中（0 个不算），累计到该模型+策略
-        for b in front_balls:
-            if len(front_units[b]) == 1:
-                key, mname = next(iter(front_units[b].items()))
-                s = combo_stats.setdefault(
-                    key, {"model": mname, "strategy": key[1], "front": 0, "back": 0}
-                )
-                s["front"] += 1
-                grand_front += 1
-        for b in back_balls:
-            if len(back_units[b]) == 1:
-                key, mname = next(iter(back_units[b].items()))
-                s = combo_stats.setdefault(
-                    key, {"model": mname, "strategy": key[1], "front": 0, "back": 0}
-                )
-                s["back"] += 1
-                grand_back += 1
-
-    if not combo_stats:
-        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无天选号码)</p>'
-
-    # 按 前区+后区总数 → 后区总数 → 前区总数 降序
-    rows = sorted(
-        combo_stats.values(),
-        key=lambda s: (s["front"] + s["back"], s["back"], s["front"]),
-        reverse=True,
-    )[:limit]
-
-    cell = "padding:5px 6px;font-size:11px;line-height:1.5;"
-    head = "padding:5px 6px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;"
-    body = ""
-    for i, s in enumerate(rows):
-        bg = _row_bg(i)
-        total = s["front"] + s["back"]
-        body += f'''
-        <tr style="background:{bg}">
-          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{cell}font-weight:600;color:#0f172a">{s["model"]}</td>
-          <td style="{cell}color:#475569">{s["strategy"]}</td>
-          <td style="{cell}text-align:center;color:#475569;font-weight:700">{total}球</td>
-          <td style="{cell}text-align:center;color:#3b82f6;font-weight:600">{s["back"]}球</td>
-          <td style="{cell}text-align:center;color:#ef4444;font-weight:600">{s["front"]}球</td>
-        </tr>'''
-
-    return f'''
-    <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      开奖号码中「仅被单个模型+策略命中」的号码即为天选 · 按「模型+策略」累计其唯一命中的前区/后区号码数，按 前区+后区总数 → 后区总数 → 前区总数 降序取 Top {limit}
-    </div>
-    <table style="width:100%;border-collapse:collapse;background:#f0f9ff;border:1px solid #e0f2fe;border-radius:10px;overflow:hidden;margin-bottom:10px">
-      <tr><td style="padding:8px 12px;font-size:11px;color:#0f172a">
-        累计天选 <b style="color:#ef4444">{grand_front}</b> 前区球 ·
-        <b style="color:#3b82f6">{grand_back}</b> 后区球
-        <span style="color:#94a3b8">（共 {period_count} 期）</span>
-      </td></tr>
-    </table>
-    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
-      <thead><tr style="background:#f8fafc">
-        <th style="{head}text-align:center">#</th>
-        <th style="{head}text-align:left">模型</th>
-        <th style="{head}text-align:left">策略</th>
-        <th style="{head}text-align:center">前区+后区总数</th>
-        <th style="{head}text-align:center">后区总数</th>
-        <th style="{head}text-align:center">前区总数</th>
-      </tr></thead>
-      <tbody>{body}</tbody>
-    </table>'''
-
-
 def _build_latest_ranking_html(hist, limit=10):
     """最新一期命中排行 Top N（仅表格）"""
     records = hist.get("predictions_history", []) if hist else []
@@ -1418,18 +1328,16 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_latest_draw_html(latest, nd)}
         {_SECTION.format("🎯 单球命中")}
         {_build_ball_hit_html(hist.get("predictions_history", []))}
-        {_SECTION.format("🏆 最新一期 Top 10")}
-        {_build_latest_ranking_html(hist, limit=10)}
-        {_SECTION.format("📈 历史累计排行 Top 10")}
-        {_build_history_ranking_html(hist, pred, limit=10)}
-        {_SECTION.format("📈 模型分组统计 Top 10")}
-        {_build_model_group_html(hist, limit=10)}
-        {_SECTION.format("🏅 最蓝组合")}
-        {_build_best_blue_combo_html(hist, pred, limit=10)}
-        {_SECTION.format("⚡ 极3组合")}
-        {_build_extreme3_combo_html(hist, pred, limit=10)}
-        {_SECTION.format("✨ 天选组合 Top 6")}
-        {_build_heavenly_combo_html(hist, limit=6)}
+        {_SECTION.format("🏆 最新一期 Top 8")}
+        {_build_latest_ranking_html(hist, limit=8)}
+        {_SECTION.format("📈 历史累计排行 Top 8")}
+        {_build_history_ranking_html(hist, pred, limit=8)}
+        {_SECTION.format("📈 模型分组统计 Top 8")}
+        {_build_model_group_html(hist, limit=8)}
+        {_SECTION.format("🏅 最蓝组合 Top 8")}
+        {_build_best_blue_combo_html(hist, pred, limit=8)}
+        {_SECTION.format("⚡ 极3组合 Top 8")}
+        {_build_extreme3_combo_html(hist, pred, limit=8)}
         {_SECTION.format("🤖 AI 全部预测")}
         {_build_predictions_html(pred, latest_period, next_period, hist)}
       </div>
