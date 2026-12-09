@@ -570,9 +570,9 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
     </table>'''
 
 
-def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
+def _build_best_blue_combo_html(hist, pred=None, limit=10):
     """最蓝组合 — 两组不同「模型+策略」后区蓝球合并去重，
-    单期覆盖全部 threshold 个蓝球计 1 次，按次数取 Top N。
+    累计去重后蓝球命中总数，按总数取 Top N。
     """
     records = hist.get("predictions_history", []) if hist else []
     if not records:
@@ -602,12 +602,9 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
                 gid = group_map.get(model_id, {}).get(strategy)
                 short = _short_model_name(model_id, model_name)
                 label = f"{short}·{gid}" if gid else f"{short}·{strategy}"
-                gs = group_stats.setdefault((model_id, strategy), {"total": 0, "games": 0, "full": 0})
-                back_count = group["hit_result"].get("back_hit_count", 0)
-                gs["total"] += back_count
+                gs = group_stats.setdefault((model_id, strategy), {"total": 0, "games": 0})
+                gs["total"] += group["hit_result"].get("back_hit_count", 0)
                 gs["games"] += 1
-                if back_count >= threshold:
-                    gs["full"] += 1
                 entries.append((
                     model_id, strategy, label,
                     set(group.get("front_balls", [])),
@@ -629,35 +626,29 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
             if s is None:
                 s = stats[keys] = {
                     "keys": keys, "labels": labels,
-                    "count": 0, "best": 0, "total": 0, "games": 0,
+                    "total": 0,
                 }
-            s["games"] += 1
             s["total"] += hits
-            s["best"] = max(s["best"], hits)
-            if hits >= threshold:
-                s["count"] += 1
 
     rows = sorted(
         stats.values(),
         key=lambda s: (
-            -s["count"], -s["best"],
-            -(s["total"] / max(s["games"], 1)),
+            -s["total"],
             tuple(s["labels"].get(k, "") for k in s["keys"]),
         ),
     )
     # 每个「模型+策略」最多出现 2 次、每个模型最多出现 4 次，避免同一强组霸榜
-    top = _pick_top_combos([r for r in rows if r["count"] > 0], limit)
+    top = _pick_top_combos([r for r in rows if r["total"] > 0], limit)
     if not top:
-        return (f'<p style="color:#94a3b8;font-size:11px;padding:10px">'
-                f'(暂无组合单期覆盖 {threshold} 个蓝球)</p>')
+        return ('<p style="color:#94a3b8;font-size:11px;padding:10px">'
+                f'(暂无组合命中蓝球)</p>')
 
     def _mini(group, key):
         if not group:
             return '<span style="color:#94a3b8">暂无最新预测</span>'
         backs = " ".join(group.get("back_balls", []))
         gs = group_stats.get(key)
-        stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · 全中{gs["full"]}次）</span>'
-                if gs else "")
+        stat = f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期）</span>' if gs else ""
         return f'<span style="color:#3b82f6">{backs}</span>{stat}'
 
     target_period = (pred or {}).get("target_period", "")
@@ -696,20 +687,18 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
         <tr style="background:{bg}">
           <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
           <td style="{cell}vertical-align:middle">{blocks}</td>
-          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle;white-space:nowrap">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569;vertical-align:middle;white-space:nowrap">{r["total"]}球/{r["games"]}期</td>
+          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle;white-space:nowrap">{r["total"]}球</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      两组不同模型+策略后区蓝球合并去重，单期覆盖 {threshold} 个蓝球计 1 次 · 按次数取 Top {limit} · 每个模型+策略最多出现 2 次、每个模型最多出现 4 次 · 每行一组，号码仅显示{target_text}后区未开奖预测，括号内为该组自身历史蓝球命中/期数及 {threshold} 蓝球全中次数
+      两组后区蓝球合并去重，按去重蓝球总数取 Top {limit} · 号码为{target_text}后区预测
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
         <th style="{head}text-align:center">#</th>
         <th style="{head}text-align:left">组合与后区预测</th>
-        <th style="{head}text-align:center">{threshold}蓝球次数</th>
-        <th style="{head}text-align:center">累计蓝球/期数</th>
+        <th style="{head}text-align:center">去重蓝球总数</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
@@ -718,8 +707,7 @@ def _build_best_blue_combo_html(hist, pred=None, limit=10, threshold=2):
 def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     """极3组合 — 沿用「最佳组合」的两两合并逻辑:
     合并两个不同「模型+策略」的前区、后区号码并各自去重,
-    单期「前区+后区」总命中 >= threshold 球计 1 次,前区去重命中 >= threshold
-    球另计 1 次,按总球数次数/去重最高/前区次数取 Top N。
+    单期「前区+后区」总命中 >= threshold 球计 1 次,按次数/去重最高取 Top N。
     每个模型+策略下方用小字显示其最新未开奖预测。
     """
     records = hist.get("predictions_history", []) if hist else []
@@ -734,7 +722,7 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     group_map = _build_group_map(pred)
 
     stats = {}
-    group_stats = {}  # (model_id, strategy) -> 该组自身历史总命中 / 期数 / >=threshold 次数
+    group_stats = {}  # (model_id, strategy) -> 该组自身历史总命中 / 期数
     for rec in records:
         actual = rec.get("actual_result") or {}
         actual_front = set(actual.get("front_balls", []))
@@ -752,13 +740,9 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                 gid = group_map.get(model_id, {}).get(strategy)
                 short = _short_model_name(model_id, model_name)
                 label = f"{short}·{gid}" if gid else f"{short}·{strategy}"
-                gs = group_stats.setdefault(
-                    (model_id, strategy), {"total": 0, "games": 0, "full": 0})
-                total = hr.get("total_hits", 0)
-                gs["total"] += total
+                gs = group_stats.setdefault((model_id, strategy), {"total": 0, "games": 0})
+                gs["total"] += hr.get("total_hits", 0)
                 gs["games"] += 1
-                if total >= threshold:
-                    gs["full"] += 1
                 entries.append((
                     model_id, strategy, label,
                     set(group.get("front_balls", [])),
@@ -782,7 +766,7 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                     s = stats[key] = {
                         "keys": key,
                         "labels": {key_a: label_a, key_b: label_b},
-                        "count": 0, "max_total": 0, "front_count": 0,
+                        "count": 0, "max_total": 0,
                         "total_hits": 0, "games": 0,
                     }
                 s["games"] += 1
@@ -790,16 +774,13 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
                 s["max_total"] = max(s["max_total"], total_hits)
                 if total_hits >= threshold:
                     s["count"] += 1
-                if front_hits >= threshold:
-                    s["front_count"] += 1
 
-    # 排序：总球数≥3次数+前区≥3次数之和 → 总球数≥3次数 → 前区≥3次数（均降序）
+    # 排序：总球数≥3次数 → 去重最高（均降序）
     rows = sorted(
         stats.values(),
         key=lambda s: (
-            -(s["count"] + s["front_count"]),
             -s["count"],
-            -s["front_count"],
+            -s["max_total"],
             s["labels"].get(s["keys"][0], ""),
             s["labels"].get(s["keys"][1], ""),
         ),
@@ -829,8 +810,7 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
         else:
             nums = front_html or back_html
         gs = group_stats.get(key)
-        stat = (f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期 · '
-                f'≥{threshold}球{gs["full"]}次）</span>' if gs else "")
+        stat = f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期）</span>' if gs else ""
         return f'{nums}{stat}'
 
     target_period = (pred or {}).get("target_period", "")
@@ -871,20 +851,18 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
           <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
           <td style="{cell}vertical-align:middle">{blocks}</td>
           <td style="{cell}text-align:center;color:#475569;vertical-align:middle;white-space:nowrap">{r["count"]}次</td>
-          <td style="{cell}text-align:center;color:#475569;vertical-align:middle;white-space:nowrap">{r["front_count"]}次</td>
           <td style="{cell}text-align:center;color:#475569;vertical-align:middle;white-space:nowrap">{r["max_total"]}球</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      沿用最佳组合两两合并逻辑：两个不同「模型+策略」前区、后区号码各自去重，单期「前区+后区」总球数 ≥{threshold} 计 1 次、前区去重球数 ≥{threshold} 计 1 次 · 按（总球数≥{threshold}次数+前区≥{threshold}次数）/总球数≥{threshold}次数/前区≥{threshold}次数排序取 Top {limit} · 每个模型+策略最多出现 2 次、每个模型最多出现 4 次 · 每行一组，号码显示{target_text}前区+后区未开奖预测，括号内为该组自身历史总命中/期数及 ≥{threshold} 球次数
+      两两合并去重，单期总命中 ≥{threshold} 计 1 次 · 按次数/去重最高取 Top {limit} · 号码为{target_text}预测
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
         <th style="{head}text-align:center">#</th>
-        <th style="{head}text-align:left">组合与前区+后区预测</th>
+        <th style="{head}text-align:left">组合与预测</th>
         <th style="{head}text-align:center">总球数≥{threshold}</th>
-        <th style="{head}text-align:center">前区≥{threshold}</th>
         <th style="{head}text-align:center">去重最高</th>
       </tr></thead>
       <tbody>{body}</tbody>
