@@ -151,6 +151,35 @@ def _build_latest_draw_html(latest, nd):
     return html
 
 
+# ==================== 奖金统计（大乐透中奖规则） ====================
+
+# 每组预测按 1 注 5+2 计，单注 2 元
+BET_COST = 2
+
+# (前区命中数, 后区命中数) -> 单注奖金（元）
+# 一等奖(5+2)、二等奖(5+1) 为浮动奖金，按参考值估算；三~九等奖为固定奖金
+PRIZE_TABLE = {
+    (5, 2): 5_000_000,  # 一等奖（浮动参考值）
+    (5, 1): 100_000,    # 二等奖（浮动参考值）
+    (5, 0): 10_000,     # 三等奖
+    (4, 2): 3_000,      # 四等奖
+    (4, 1): 300,        # 五等奖
+    (3, 2): 200,        # 六等奖
+    (4, 0): 100,        # 七等奖
+    (3, 1): 15,         # 八等奖
+    (2, 2): 15,         # 八等奖
+    (3, 0): 5,          # 九等奖
+    (2, 1): 5,          # 九等奖
+    (1, 2): 5,          # 九等奖
+    (0, 2): 5,          # 九等奖
+}
+
+
+def calculate_prize(front_hit, back_hit):
+    """按大乐透中奖规则计算单注奖金（元），未中奖返回 0。"""
+    return PRIZE_TABLE.get((front_hit, back_hit), 0)
+
+
 def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
     """AI 全部预测 HTML（含过期检测，按模型累计命中总球数降序）"""
     if not pred or not pred.get("models"):
@@ -175,7 +204,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         return m.get("model_id") or m.get("model_name", "—")
 
     model_totals = {}
-    strategy_totals = {}  # (model_id, strategy) -> 历史累计预测正确的前区/后区球数
+    strategy_totals = {}  # (model_id, strategy) -> 历史累计正确球数 + 奖金/花费
     for rec in (hist or {}).get("predictions_history", []) or []:
         for m in rec.get("models", []):
             s = model_totals.setdefault(_mid(m), {"total": 0, "back": 0})
@@ -189,9 +218,11 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
                 s["total"] += total
                 s["back"] += back
                 key = (_mid(m), group.get("strategy") or "—")
-                st = strategy_totals.setdefault(key, {"front": 0, "back": 0})
+                st = strategy_totals.setdefault(key, {"front": 0, "back": 0, "prize": 0, "cost": 0})
                 st["front"] += front
                 st["back"] += back
+                st["prize"] += calculate_prize(front, back)
+                st["cost"] += BET_COST
 
     original_order = {_mid(m): i for i, m in enumerate(pred["models"])}
     models = sorted(
@@ -220,6 +251,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}color:#94a3b8{sep}">—</td>
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
+              <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
             </tr>'''
             continue
         for i, g in enumerate(preds, 1):
@@ -231,6 +263,9 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
             st = strategy_totals.get((_mid(m), g.get("strategy") or "—"), {})
             front_ok = st.get("front", 0)
             back_ok = st.get("back", 0)
+            prize = st.get("prize", 0)
+            cost = st.get("cost", 0)
+            prize_color = "#059669" if prize > cost else "#b45309" if prize > 0 else "#94a3b8"
             model_cell = ""
             if first:
                 model_cell = (f'<td rowspan="{span}" style="{cell}font-weight:700;color:#1e40af;'
@@ -243,11 +278,12 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}white-space:nowrap{row_sep}">{fronts}<span style="color:#94a3b8;margin:0 1px">|</span>{backs}</td>
               <td style="{cell}text-align:center;color:#ef4444;font-weight:600{row_sep}">{front_ok}球</td>
               <td style="{cell}text-align:center;color:#3b82f6;font-weight:600{row_sep}">{back_ok}球</td>
+              <td style="{cell}text-align:center;white-space:nowrap{row_sep}"><span style="color:{prize_color};font-weight:700">¥{prize:,}</span><span style="color:#94a3b8"> / ¥{cost:,}</span></td>
             </tr>'''
     return f'''
     {warn}
-    <div style="font-size:10px;color:#64748b;margin-bottom:8px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 后两列为各「模型+策略」历史累计预测正确的前区/后区球数
+    <div style="font-size:10px;color:#64748b;margin-bottom:8px;line-height:1.5">
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 后两列为各「模型+策略」历史累计预测正确的前区/后区球数；奖金/花费按大乐透中奖规则逐期累计（每组每期 1 注 2 元，已开奖期数计入；一、二等奖为浮动奖金，按参考值 500 万 / 10 万估算）
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#eff6ff">
@@ -257,6 +293,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         <th style="{head}text-align:left">号码（前区|后区）</th>
         <th style="{head}text-align:center">前区正确</th>
         <th style="{head}text-align:center">后区正确</th>
+        <th style="{head}text-align:center">总奖金/花费</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
