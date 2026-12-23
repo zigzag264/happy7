@@ -180,8 +180,8 @@ def calculate_prize(front_hit, back_hit):
     return PRIZE_TABLE.get((front_hit, back_hit), 0)
 
 
-def _build_prize_ranking_html(hist, pred=None, limit=10):
-    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数，并统计命中 5/4/3 球次数，取 Top N。"""
+def _build_prize_ranking_html(hist, pred=None, limit=5):
+    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数，并统计命中 5/4/3 球次数，取 Top N（每个模型仅保留一条）。"""
     records = (hist or {}).get("predictions_history", []) or []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
@@ -218,13 +218,22 @@ def _build_prize_ranking_html(hist, pred=None, limit=10):
         for group in m.get("predictions", []):
             current[(mid, group.get("strategy") or "—")] = group
 
-    arr = sorted(
+    arr = []
+    seen_models = set()
+    for key, r in sorted(
         stats.items(),
         key=lambda kv: (
             -kv[1]["prize"], -kv[1]["hit5"], -kv[1]["hit4"],
             -kv[1]["hit3"], kv[1]["model"], kv[1]["strategy"],
         ),
-    )[:limit]
+    ):
+        # 每个模型只保留奖金最高的一条「模型+策略」
+        if key[0] in seen_models:
+            continue
+        seen_models.add(key[0])
+        arr.append((key, r))
+        if len(arr) >= limit:
+            break
 
     cell = "padding:4px 5px;font-size:10px;line-height:1.4;"
     head = "padding:4px 5px;color:#64748b;font-size:9px;font-weight:600;background:#f8fafc;white-space:nowrap;"
@@ -252,7 +261,7 @@ def _build_prize_ranking_html(hist, pred=None, limit=10):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      按每个「模型+策略」历史累计预测奖金总数降序取 Top {limit} · 5/4/3 球次数为该「模型+策略」历史预测中总命中球数（前区+后区）恰为 5/4/3 球的次数 · 最新预测号码为该「模型+策略」当前未开奖预测 · 奖金按大乐透中奖规则计算（一、二等奖按参考值 500 万 / 10 万估算）
+      按每个「模型+策略」历史累计预测奖金总数降序取 Top {limit}（每个模型仅保留其奖金最高的策略）· 5/4/3 球次数为该「模型+策略」历史预测中总命中球数（前区+后区）恰为 5/4/3 球的次数 · 最新预测号码为该「模型+策略」当前未开奖预测 · 奖金按大乐透中奖规则计算（一、二等奖按参考值 500 万 / 10 万估算）
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -1357,8 +1366,8 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_history_ranking_html(hist, pred, limit=8)}
         {_SECTION.format("📈 模型分组统计 Top 8")}
         {_build_model_group_html(hist, limit=8)}
-        {_SECTION.format("💰 最奖排序 Top 10")}
-        {_build_prize_ranking_html(hist, pred, limit=10)}
+        {_SECTION.format("💰 最奖排序 Top 5")}
+        {_build_prize_ranking_html(hist, pred, limit=5)}
         {_SECTION.format("⚡ 极3组合 Top 8")}
         {_build_extreme3_combo_html(hist, pred, limit=8)}
         {_SECTION.format("🤖 AI 全部预测")}
