@@ -180,8 +180,96 @@ def calculate_prize(front_hit, back_hit):
     return PRIZE_TABLE.get((front_hit, back_hit), 0)
 
 
+def _build_prize_ranking_html(hist, pred=None, limit=10):
+    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数，并统计命中 5/4/3 球次数，取 Top N。"""
+    records = (hist or {}).get("predictions_history", []) or []
+    if not records:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
+
+    stats = {}
+    for rec in records:
+        for m in rec.get("models", []):
+            mid = m.get("model_id") or m.get("model_name", "—")
+            mname = m.get("model_name", "—")
+            for group in m.get("predictions", []):
+                hr = group.get("hit_result")
+                if not hr:
+                    continue
+                strategy = group.get("strategy") or "—"
+                key = (mid, strategy)
+                s = stats.setdefault(key, {
+                    "model": mname, "strategy": strategy,
+                    "prize": 0, "hit5": 0, "hit4": 0, "hit3": 0,
+                })
+                front = hr.get("front_hit_count", 0)
+                back = hr.get("back_hit_count", 0)
+                total = hr.get("total_hits", front + back)
+                s["prize"] += calculate_prize(front, back)
+                if total == 5:
+                    s["hit5"] += 1
+                elif total == 4:
+                    s["hit4"] += 1
+                elif total == 3:
+                    s["hit3"] += 1
+
+    current = {}
+    for m in (pred or {}).get("models", []):
+        mid = m.get("model_id") or m.get("model_name", "—")
+        for group in m.get("predictions", []):
+            current[(mid, group.get("strategy") or "—")] = group
+
+    arr = sorted(
+        stats.items(),
+        key=lambda kv: (
+            -kv[1]["prize"], -kv[1]["hit5"], -kv[1]["hit4"],
+            -kv[1]["hit3"], kv[1]["model"], kv[1]["strategy"],
+        ),
+    )[:limit]
+
+    cell = "padding:4px 5px;font-size:10px;line-height:1.4;"
+    head = "padding:4px 5px;color:#64748b;font-size:9px;font-weight:600;background:#f8fafc;white-space:nowrap;"
+    rows = ""
+    for i, ((mid, strategy), r) in enumerate(arr):
+        bg = _row_bg(i)
+        g = current.get((mid, strategy))
+        if g:
+            fronts = "".join(_ball(b, "front", size=16, font_size=8) for b in g.get("front_balls", []))
+            backs = "".join(_ball(b, "back", size=16, font_size=8) for b in g.get("back_balls", []))
+            gid = f'<span style="color:#94a3b8;font-size:9px">G{g.get("group_id", "")}</span> ' if g.get("group_id") is not None else ""
+            numbers = f'{gid}{fronts}<span style="color:#94a3b8;margin:0 1px">|</span>{backs}'
+        else:
+            numbers = '<span style="color:#94a3b8">—</span>'
+        rows += f'''
+        <tr style="background:{bg}">
+          <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
+          <td style="{cell}"><div style="font-weight:600;color:#0f172a;white-space:nowrap">{r["model"]}</div><div style="font-size:9px;color:#64748b;white-space:nowrap">{r["strategy"]}</div></td>
+          <td style="{cell}text-align:center;color:#059669;font-weight:700;white-space:nowrap">¥{r["prize"]:,}</td>
+          <td style="{cell}text-align:center;color:#475569">{r["hit5"]}次</td>
+          <td style="{cell}text-align:center;color:#475569">{r["hit4"]}次</td>
+          <td style="{cell}text-align:center;color:#475569">{r["hit3"]}次</td>
+          <td style="{cell}white-space:nowrap">{numbers}</td>
+        </tr>'''
+
+    return f'''
+    <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
+      按每个「模型+策略」历史累计预测奖金总数降序取 Top {limit} · 5/4/3 球次数为该「模型+策略」历史预测中总命中球数（前区+后区）恰为 5/4/3 球的次数 · 最新预测号码为该「模型+策略」当前未开奖预测 · 奖金按大乐透中奖规则计算（一、二等奖按参考值 500 万 / 10 万估算）
+    </div>
+    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+      <thead><tr style="background:#f8fafc">
+        <th style="{head}text-align:center">#</th>
+        <th style="{head}text-align:left">模型+策略</th>
+        <th style="{head}text-align:center">总奖金</th>
+        <th style="{head}text-align:center">5球次数</th>
+        <th style="{head}text-align:center">4球次数</th>
+        <th style="{head}text-align:center">3球次数</th>
+        <th style="{head}text-align:left">最新预测号码（前区|后区）</th>
+      </tr></thead>
+      <tbody>{rows}</tbody>
+    </table>'''
+
+
 def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
-    """AI 全部预测 HTML（含过期检测，按模型累计命中总球数降序）"""
+    """AI 全部预测 HTML（含过期检测；模型按累计奖金总数降序，策略按奖金降序）"""
     if not pred or not pred.get("models"):
         return '<p style="color:#94a3b8;font-size:11px">(暂无预测数据)</p>'
 
@@ -207,7 +295,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
     strategy_totals = {}  # (model_id, strategy) -> 历史累计正确球数 + 奖金/花费
     for rec in (hist or {}).get("predictions_history", []) or []:
         for m in rec.get("models", []):
-            s = model_totals.setdefault(_mid(m), {"total": 0, "back": 0})
+            s = model_totals.setdefault(_mid(m), {"total": 0, "back": 0, "prize": 0})
             for group in m.get("predictions", []):
                 hr = group.get("hit_result")
                 if not hr:
@@ -215,19 +303,23 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
                 front = hr.get("front_hit_count", 0)
                 back = hr.get("back_hit_count", 0)
                 total = hr.get("total_hits", 0)
+                prize = calculate_prize(front, back)
                 s["total"] += total
                 s["back"] += back
+                s["prize"] += prize
                 key = (_mid(m), group.get("strategy") or "—")
                 st = strategy_totals.setdefault(key, {"front": 0, "back": 0, "prize": 0, "cost": 0})
                 st["front"] += front
                 st["back"] += back
-                st["prize"] += calculate_prize(front, back)
+                st["prize"] += prize
                 st["cost"] += BET_COST
 
     original_order = {_mid(m): i for i, m in enumerate(pred["models"])}
+    # 模型按累计奖金总数降序（同奖金再按累计命中、后区命中、原始顺序）
     models = sorted(
         pred["models"],
         key=lambda m: (
+            -model_totals.get(_mid(m), {}).get("prize", 0),
             -model_totals.get(_mid(m), {}).get("total", 0),
             -model_totals.get(_mid(m), {}).get("back", 0),
             original_order.get(_mid(m), 0),
@@ -239,6 +331,11 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
     body = ""
     for mi, m in enumerate(models):
         preds = m.get("predictions", [])
+        # 同一模型内策略按累计奖金降序（同奖金保持原顺序）
+        preds = sorted(
+            preds,
+            key=lambda g: -strategy_totals.get((_mid(m), g.get("strategy") or "—"), {}).get("prize", 0),
+        )
         span = max(len(preds), 1)
         model_bg = "#eff6ff" if mi % 2 == 0 else "#f8fafc"
         sep = ";border-top:1px solid #e2e8f0" if mi > 0 else ""
@@ -249,7 +346,6 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
               <td style="{cell}color:#94a3b8{sep}">暂无预测</td>
               <td style="{cell}color:#94a3b8{sep}">—</td>
-              <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
               <td style="{cell}text-align:center;color:#94a3b8{sep}">—</td>
             </tr>'''
@@ -276,14 +372,13 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
               <td style="{cell}width:34px;text-align:center;color:#3b82f6;font-weight:700;font-size:10px{row_sep}">G{g.get("group_id", i)}</td>
               <td style="{cell}font-weight:600;color:#0f172a;white-space:nowrap{row_sep}">{g.get("strategy", "—")}</td>
               <td style="{cell}white-space:nowrap{row_sep}">{fronts}<span style="color:#94a3b8;margin:0 1px">|</span>{backs}</td>
-              <td style="{cell}text-align:center;color:#ef4444;font-weight:600{row_sep}">{front_ok}球</td>
-              <td style="{cell}text-align:center;color:#3b82f6;font-weight:600{row_sep}">{back_ok}球</td>
+              <td style="{cell}text-align:center;white-space:nowrap{row_sep}"><span style="color:#ef4444;font-weight:600">{front_ok}球</span><span style="color:#94a3b8"> / </span><span style="color:#3b82f6;font-weight:600">{back_ok}球</span></td>
               <td style="{cell}text-align:center;white-space:nowrap{row_sep}"><span style="color:{prize_color};font-weight:700">¥{prize:,}</span><span style="color:#94a3b8"> / ¥{cost:,}</span></td>
             </tr>'''
     return f'''
     {warn}
     <div style="font-size:10px;color:#64748b;margin-bottom:8px;line-height:1.5">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 后两列为各「模型+策略」历史累计预测正确的前区/后区球数；奖金/花费按大乐透中奖规则逐期累计（每组每期 1 注 2 元，已开奖期数计入；一、二等奖为浮动奖金，按参考值 500 万 / 10 万估算）
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(pred["models"])} · 「前区/后区」列为各「模型+策略」历史累计预测正确的前区/后区球数；模型按累计奖金总数降序、策略按奖金降序；奖金/花费按大乐透中奖规则逐期累计（每组每期 1 注 2 元，已开奖期数计入；一、二等奖为浮动奖金，按参考值 500 万 / 10 万估算）
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#eff6ff">
@@ -291,8 +386,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
         <th style="{head}text-align:center;width:34px">组</th>
         <th style="{head}text-align:left">策略</th>
         <th style="{head}text-align:left">号码（前区|后区）</th>
-        <th style="{head}text-align:center">前区正确</th>
-        <th style="{head}text-align:center">后区正确</th>
+        <th style="{head}text-align:center">前区/后区</th>
         <th style="{head}text-align:center">总奖金/花费</th>
       </tr></thead>
       <tbody>{body}</tbody>
@@ -602,140 +696,6 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
         <th style="{head}text-align:center">前区总球数≥{front_threshold}</th>
         <th style="{head}text-align:center">前区去重最高</th>
         <th style="{head}text-align:center">单个模型最高</th>
-      </tr></thead>
-      <tbody>{body}</tbody>
-    </table>'''
-
-
-def _build_best_blue_combo_html(hist, pred=None, limit=10):
-    """最蓝组合 — 两组不同「模型+策略」后区蓝球合并去重，
-    累计去重后蓝球命中总数，按总数取 Top N。
-    """
-    records = hist.get("predictions_history", []) if hist else []
-    if not records:
-        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
-
-    current = {}
-    if pred:
-        for model in pred.get("models", []):
-            for group in model.get("predictions", []):
-                current[(model.get("model_id"), group.get("strategy"))] = group
-    group_map = _build_group_map(pred)
-
-    stats = {}
-    group_stats = {}  # (model_id, strategy) -> 该组自身历史蓝球命中 / 期数
-    for rec in records:
-        actual = rec.get("actual_result") or {}
-        actual_back = set(actual.get("back_balls", []))
-
-        entries = []
-        for model in rec.get("models", []):
-            model_id = model.get("model_id", "")
-            model_name = model.get("model_name", "—")
-            for group in model.get("predictions", []):
-                if not group.get("hit_result"):
-                    continue
-                strategy = group.get("strategy", "—")
-                gid = group_map.get(model_id, {}).get(strategy)
-                short = _short_model_name(model_id, model_name)
-                label = f"{short}·{gid}" if gid else f"{short}·{strategy}"
-                gs = group_stats.setdefault((model_id, strategy), {"total": 0, "games": 0})
-                gs["total"] += group["hit_result"].get("back_hit_count", 0)
-                gs["games"] += 1
-                entries.append((
-                    model_id, strategy, label,
-                    set(group.get("front_balls", [])),
-                    set(group.get("back_balls", [])),
-                ))
-
-        for combo in combinations(entries, 2):
-            keys = tuple(sorted((entry[0], entry[1]) for entry in combo))
-            if len(set(keys)) < 2:
-                continue
-            labels = {}
-            back_union = set()
-            for mid, strat, label, _front, back in combo:
-                labels[(mid, strat)] = label
-                back_union |= back
-            hits = len(back_union & actual_back)
-
-            s = stats.get(keys)
-            if s is None:
-                s = stats[keys] = {
-                    "keys": keys, "labels": labels,
-                    "total": 0,
-                }
-            s["total"] += hits
-
-    rows = sorted(
-        stats.values(),
-        key=lambda s: (
-            -s["total"],
-            tuple(s["labels"].get(k, "") for k in s["keys"]),
-        ),
-    )
-    # 每个「模型+策略」最多出现 2 次、每个模型最多出现 4 次，避免同一强组霸榜
-    top = _pick_top_combos([r for r in rows if r["total"] > 0], limit)
-    if not top:
-        return ('<p style="color:#94a3b8;font-size:11px;padding:10px">'
-                f'(暂无组合命中蓝球)</p>')
-
-    def _mini(group, key):
-        if not group:
-            return '<span style="color:#94a3b8">暂无最新预测</span>'
-        backs = " ".join(group.get("back_balls", []))
-        gs = group_stats.get(key)
-        stat = f'<span style="color:#94a3b8">（{gs["total"]}球/{gs["games"]}期）</span>' if gs else ""
-        return f'<span style="color:#3b82f6">{backs}</span>{stat}'
-
-    target_period = (pred or {}).get("target_period", "")
-    target_text = f"第 {target_period} 期" if target_period else "最新一期"
-
-    cell = "padding:4px 5px;font-size:10px;line-height:1.4;"
-    head = "padding:4px 5px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;white-space:nowrap;"
-    # 统一标签列宽度（按所有行最长标签估算），使所有行的蓝球号码竖直对齐
-    def _label_px(s):
-        return sum(10 if ord(ch) > 0x2E80 else 6 for ch in s)
-    label_w = max(
-        (_label_px(r["labels"].get(k, "—")) for r in top for k in r["keys"]),
-        default=40,
-    ) + 10
-    body = ""
-    for i, r in enumerate(top):
-        bg = _row_bg(i)
-        # 组内按各自命中总球数降序，球数高的排上方
-        ordered = sorted(
-            r["keys"],
-            key=lambda k: (-group_stats.get(k, {}).get("total", 0), r["labels"].get(k, "")),
-        )
-        # 用两列嵌套表格，使所有行的蓝球号码竖直对齐
-        row_html = ""
-        for idx, key in enumerate(ordered):
-            label = r["labels"].get(key, "—")
-            mini = _mini(current.get(key), key)
-            top_pad = "padding-top:2px;" if idx else ""
-            row_html += f'''
-              <tr>
-                <td style="{top_pad}width:{label_w}px;padding-right:8px;font-weight:600;color:#0f172a;white-space:nowrap;vertical-align:top">{label}</td>
-                <td style="{top_pad}font-weight:400;white-space:nowrap;vertical-align:top">{mini}</td>
-              </tr>'''
-        blocks = f'<table style="border-collapse:collapse;width:100%;table-layout:fixed">{row_html}</table>'
-        body += f'''
-        <tr style="background:{bg}">
-          <td style="{cell}text-align:center;font-weight:700;vertical-align:middle">{_medal(i)}</td>
-          <td style="{cell}vertical-align:middle">{blocks}</td>
-          <td style="{cell}text-align:center;font-weight:700;color:#3b82f6;vertical-align:middle;white-space:nowrap">{r["total"]}球</td>
-        </tr>'''
-
-    return f'''
-    <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      两组后区蓝球合并去重，按去重蓝球总数取 Top {limit} · 号码为{target_text}后区预测
-    </div>
-    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
-      <thead><tr style="background:#f8fafc">
-        <th style="{head}text-align:center">#</th>
-        <th style="{head}text-align:left">组合与后区预测</th>
-        <th style="{head}text-align:center">去重蓝球总数</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
@@ -1397,8 +1357,8 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_history_ranking_html(hist, pred, limit=8)}
         {_SECTION.format("📈 模型分组统计 Top 8")}
         {_build_model_group_html(hist, limit=8)}
-        {_SECTION.format("🏅 最蓝组合 Top 8")}
-        {_build_best_blue_combo_html(hist, pred, limit=8)}
+        {_SECTION.format("💰 最奖排序 Top 10")}
+        {_build_prize_ranking_html(hist, pred, limit=10)}
         {_SECTION.format("⚡ 极3组合 Top 8")}
         {_build_extreme3_combo_html(hist, pred, limit=8)}
         {_SECTION.format("🤖 AI 全部预测")}
