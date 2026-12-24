@@ -181,7 +181,7 @@ def calculate_prize(front_hit, back_hit):
 
 
 def _build_prize_ranking_html(hist, pred=None, limit=5):
-    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数及 5/4/≥3 球次数，取 Top N（每模型仅保留一条）。"""
+    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数及 5/4/≥3 球次数、期数、最高，取 Top N（每模型仅保留一条）。"""
     records = (hist or {}).get("predictions_history", []) or []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
@@ -200,11 +200,14 @@ def _build_prize_ranking_html(hist, pred=None, limit=5):
                 s = stats.setdefault(key, {
                     "model": mname, "strategy": strategy,
                     "prize": 0, "hit5": 0, "hit4": 0, "ge3": 0,
+                    "games": 0, "max_hits": 0,
                 })
                 front = hr.get("front_hit_count", 0)
                 back = hr.get("back_hit_count", 0)
                 total = hr.get("total_hits", front + back)
                 s["prize"] += calculate_prize(front, back)
+                s["games"] += 1
+                s["max_hits"] = max(s["max_hits"], total)
                 if total == 5:
                     s["hit5"] += 1
                 elif total == 4:
@@ -253,24 +256,24 @@ def _build_prize_ranking_html(hist, pred=None, limit=5):
           <td style="{cell}text-align:center;font-weight:700">{_medal(i)}</td>
           <td style="{cell}"><div style="font-weight:600;color:#0f172a;white-space:nowrap">{r["model"]}</div><div style="font-size:9px;color:#64748b;white-space:nowrap">{r["strategy"]}</div></td>
           <td style="{cell}text-align:center;color:#059669;font-weight:700;white-space:nowrap">¥{r["prize"]:,}</td>
-          <td style="{cell}text-align:center;color:#475569">{r["hit5"]}次</td>
-          <td style="{cell}text-align:center;color:#475569">{r["hit4"]}次</td>
-          <td style="{cell}text-align:center;color:#475569">{r["ge3"]}次</td>
+          <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["games"]}期</td>
+          <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["max_hits"]}球</td>
+          <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["hit5"]}/{r["hit4"]}/{r["ge3"]}</td>
           <td style="{cell}white-space:nowrap">{numbers}</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      按「模型+策略」累计奖金降序，每模型仅保留最高策略，取 Top {limit} · 一/二等奖按 500万/10万 估算
+      按「模型+策略」累计奖金降序，每模型仅保留最高策略，取 Top {limit} · 一/二等奖按 500万/10万 估算 · 5/4/3 = 命中5球/4球/≥3球次数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
         <th style="{head}text-align:center">#</th>
         <th style="{head}text-align:left">模型+策略</th>
         <th style="{head}text-align:center">总奖金</th>
-        <th style="{head}text-align:center">5球次数</th>
-        <th style="{head}text-align:center">4球次数</th>
-        <th style="{head}text-align:center">≥3球总数</th>
+        <th style="{head}text-align:center">期数</th>
+        <th style="{head}text-align:center">最高次数</th>
+        <th style="{head}text-align:center">5/4/3</th>
         <th style="{head}text-align:left">最新预测号码（前区|后区）</th>
       </tr></thead>
       <tbody>{rows}</tbody>
@@ -661,8 +664,8 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
     </table>'''
 
 
-def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
-    """极3组合 — 两两合并两个「模型+策略」号码并去重，
+def _build_prize_combo_html(hist, pred=None, limit=5, threshold=3):
+    """最奖组合 — 两两合并两个「模型+策略」号码并去重，
     单期总命中 ≥threshold 参与入选，按 ≥5次数/≥4次数/去重最高取 Top N。
     """
     records = hist.get("predictions_history", []) if hist else []
@@ -831,6 +834,247 @@ def _build_extreme3_combo_html(hist, pred=None, limit=10, threshold=3):
     </table>'''
 
 
+# ==================== 胆拖组合（前区 4胆4托 + 后区 1胆4托） ====================
+
+DAN_TUO_FRONT_DAN = 4
+DAN_TUO_FRONT_TUO = 4
+DAN_TUO_BACK_DAN = 1
+DAN_TUO_BACK_TUO = 4
+
+
+def _num_masks_over_draws(draws, pool_size, key):
+    """每个号码在历史开奖中的出现位图（第 i 位 = 第 i 期命中）。"""
+    masks = {f"{i:02d}": 0 for i in range(1, pool_size + 1)}
+    for di, draw in enumerate(draws):
+        bit = 1 << di
+        for b in draw.get(key, []):
+            if b in masks:
+                masks[b] |= bit
+    return masks
+
+
+def _recent_ball_freq(draws, key, periods=30):
+    """近期开奖中各号码出现次数，用于候选池补足。"""
+    freq = {}
+    for draw in draws[:periods]:
+        for b in draw.get(key, []):
+            freq[b] = freq.get(b, 0) + 1
+    return freq
+
+
+def _subset_exact_hit_masks(nums, num_masks, all_mask):
+    """给定最多 4 个号码，返回恰好命中 0..len(nums) 个号码的期号位图列表。"""
+    n = len(nums)
+    states = [all_mask] + [0] * n
+    processed = 0
+    for b in nums:
+        m = num_masks.get(b, 0)
+        not_m = all_mask ^ m
+        nxt = [0] * (n + 1)
+        for k in range(processed + 1):
+            nxt[k] |= states[k] & not_m
+            nxt[k + 1] |= states[k] & m
+        states = nxt
+        processed += 1
+    return states
+
+
+def _model_history_freq(model_id, records, key):
+    """该模型历史预测中各号码出现的期数（每期去重）。"""
+    freq = {}
+    for rec in records:
+        for m in rec.get("models", []):
+            if m.get("model_id") != model_id:
+                continue
+            seen = set()
+            for g in m.get("predictions", []):
+                seen.update(g.get(f"{key}_balls", []))
+            for b in seen:
+                freq[b] = freq.get(b, 0) + 1
+    return freq
+
+
+def _dan_tuo_pools(model, records, recent_front, recent_back):
+    """构造模型的胆拖候选池：前区至少 8 个，后区恰好 5 个。
+
+    优先使用该模型本期预测过的号码；不足时按模型历史预测频次、近期开奖
+    频次依次补足（后区超过 5 个时按同样优先级保留前 5 个）。
+    """
+    model_id = model.get("model_id", "")
+    groups = model.get("predictions", [])
+    pools = []
+    for key, pool_size, recent, target in (
+        ("front", 35, recent_front, DAN_TUO_FRONT_DAN + DAN_TUO_FRONT_TUO),
+        ("back", 12, recent_back, DAN_TUO_BACK_DAN + DAN_TUO_BACK_TUO),
+    ):
+        cur_freq = {}
+        for g in groups:
+            for b in set(g.get(f"{key}_balls", [])):
+                cur_freq[b] = cur_freq.get(b, 0) + 1
+        hist_freq = _model_history_freq(model_id, records, key)
+
+        def rank(b):
+            return (-cur_freq.get(b, 0), -hist_freq.get(b, 0),
+                    -recent.get(b, 0), int(b))
+
+        pool = set(cur_freq)
+        if len(pool) < target:
+            extras = [f"{i:02d}" for i in range(1, pool_size + 1)
+                      if f"{i:02d}" not in pool]
+            extras.sort(key=rank)
+            pool.update(extras[:target - len(pool)])
+        if key == "back" and len(pool) > target:
+            pool = set(sorted(pool, key=rank)[:target])
+        pools.append(sorted(pool, key=int))
+    return pools[0], pools[1]
+
+
+def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
+                          all_mask, recent_front, recent_back):
+    """为单个模型穷举前区 4 胆 4 托 + 后区 1 胆 4 托。
+
+    以历史开奖回测，按 ≥6 球次数 → ≥5 球次数 → ≥4 球次数 最大化选取。
+    """
+    front_pool, back_pool = _dan_tuo_pools(
+        model, records, recent_front, recent_back
+    )
+    need_front = DAN_TUO_FRONT_DAN + DAN_TUO_FRONT_TUO
+    need_back = DAN_TUO_BACK_DAN + DAN_TUO_BACK_TUO
+    if len(front_pool) < need_front or len(back_pool) < need_back:
+        return None
+
+    # 前区：所有 4 码组合 → 恰好命中 0..4 球的期号位图
+    pos = {b: i for i, b in enumerate(front_pool)}
+    front_subs = []
+    for combo in combinations(front_pool, DAN_TUO_FRONT_DAN):
+        bits = 0
+        for b in combo:
+            bits |= 1 << pos[b]
+        exact = _subset_exact_hit_masks(combo, front_masks, all_mask)
+        front_subs.append((bits, combo, exact))
+
+    # 后区：5 个候选里任选 1 个作胆、其余 4 个作托 → 命中 0/1/2 球位图
+    back_options = []
+    for back_dan in back_pool:
+        dan_mask = back_masks.get(back_dan, 0)
+        tuo_mask = 0
+        for b in back_pool:
+            if b != back_dan:
+                tuo_mask |= back_masks.get(b, 0)
+        back2 = dan_mask & tuo_mask
+        back1 = (dan_mask & (all_mask ^ tuo_mask)) | ((all_mask ^ dan_mask) & tuo_mask)
+        back0 = (all_mask ^ dan_mask) & (all_mask ^ tuo_mask)
+        back_options.append((back_dan, back0, back1, back2))
+
+    best = None
+    for dan_bits, dan_combo, dan_exact in front_subs:
+        d4, d3, d2, d1 = dan_exact[4], dan_exact[3], dan_exact[2], dan_exact[1]
+        for tuo_bits, tuo_combo, tuo_exact in front_subs:
+            if dan_bits & tuo_bits:
+                continue
+            tuo_any = all_mask ^ tuo_exact[0]
+            f5 = d4 & tuo_any
+            f4 = d4 | (d3 & tuo_any)
+            f3 = d4 | d3 | (d2 & tuo_any)
+            f2 = d4 | d3 | d2 | (d1 & tuo_any)
+            for back_dan, b0, b1, b2 in back_options:
+                ge6 = (b1 & f5).bit_count() + (b2 & f4).bit_count()
+                ge5 = ((b0 & f5).bit_count() + (b1 & f4).bit_count()
+                       + (b2 & f3).bit_count())
+                ge4 = ((b0 & f4).bit_count() + (b1 & f3).bit_count()
+                       + (b2 & f2).bit_count())
+                score = (ge6, ge5, ge4)
+                if best is None or score > best[0]:
+                    best = (score, sorted(dan_combo, key=int),
+                            sorted(tuo_combo, key=int), back_dan)
+
+    if best is None:
+        return None
+    (ge6, ge5, ge4), front_dan, front_tuo, back_dan = best
+    back_tuo = sorted((b for b in back_pool if b != back_dan), key=int)
+    return {
+        "model_id": model.get("model_id", ""),
+        "model_name": model.get("model_name", "—"),
+        "front_dan": front_dan,
+        "front_tuo": front_tuo,
+        "back_dan": [back_dan],
+        "back_tuo": back_tuo,
+        "ge6": ge6,
+        "ge5": ge5,
+        "ge4": ge4,
+    }
+
+
+def _build_dan_tuo_combo_html(pred, hist, lh):
+    """胆拖组合 — 每种模型推荐一组：前区 4 胆 4 托 + 后区 1 胆 4 托。"""
+    models = (pred or {}).get("models", []) or []
+    draws = (lh or {}).get("data", []) or []
+    if not models:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无预测数据)</p>'
+    if not draws:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无开奖历史，无法回测胆拖组合)</p>'
+
+    records = (hist or {}).get("predictions_history", []) or []
+    all_mask = (1 << len(draws)) - 1
+    front_masks = _num_masks_over_draws(draws, 35, "front_balls")
+    back_masks = _num_masks_over_draws(draws, 12, "back_balls")
+    recent_front = _recent_ball_freq(draws, "front_balls")
+    recent_back = _recent_ball_freq(draws, "back_balls")
+
+    results = []
+    for order, model in enumerate(models):
+        pick = _select_dan_tuo_combo(
+            model, records, draws, front_masks, back_masks, all_mask,
+            recent_front, recent_back,
+        )
+        if pick:
+            pick["order"] = order
+            results.append(pick)
+    if not results:
+        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无可生成的胆拖组合)</p>'
+
+    # 按 ≥6球次数 → ≥5球次数 → ≥4球次数 降序，同分保持模型原顺序
+    results.sort(key=lambda r: (-r["ge6"], -r["ge5"], -r["ge4"], r["order"]))
+
+    cell = "padding:4px 5px;font-size:10px;line-height:1.4;vertical-align:middle;"
+    head = "padding:4px 5px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;white-space:nowrap;"
+    body = ""
+    for i, r in enumerate(results):
+        bg = _row_bg(i)
+        fd = "".join(_ball(b, "front", size=16, font_size=8) for b in r["front_dan"])
+        ft = "".join(_ball(b, "front", size=16, font_size=8) for b in r["front_tuo"])
+        bd = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_dan"])
+        bt = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_tuo"])
+        label = _short_model_name(r["model_id"], r["model_name"])
+        body += f'''
+        <tr style="background:{bg}">
+          <td style="{cell}font-weight:700;color:#0f172a;white-space:nowrap">{label}</td>
+          <td style="{cell}white-space:nowrap">{fd}</td>
+          <td style="{cell}white-space:nowrap">{ft}</td>
+          <td style="{cell}white-space:nowrap">{bd}</td>
+          <td style="{cell}white-space:nowrap">{bt}</td>
+          <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["ge5"]}次</td>
+          <td style="{cell}text-align:center;color:#059669;font-weight:700;white-space:nowrap">{r["ge6"]}次</td>
+        </tr>'''
+
+    return f'''
+    <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
+      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近期开奖补足）· 基于历史 {len(draws)} 期开奖回测，按 ≥6球次数 → ≥5球次数 降序
+    </div>
+    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+      <thead><tr style="background:#f8fafc">
+        <th style="{head}text-align:left">模型</th>
+        <th style="{head}text-align:left">前区胆</th>
+        <th style="{head}text-align:left">前区拖</th>
+        <th style="{head}text-align:left">后区胆</th>
+        <th style="{head}text-align:left">后区拖</th>
+        <th style="{head}text-align:center">≥5球</th>
+        <th style="{head}text-align:center">≥6球</th>
+      </tr></thead>
+      <tbody>{body}</tbody>
+    </table>'''
+
+
 def _build_latest_ranking_html(hist, limit=10):
     """最新一期命中排行 Top N（仅表格）"""
     records = hist.get("predictions_history", []) if hist else []
@@ -869,75 +1113,6 @@ def _build_latest_ranking_html(hist, limit=10):
         <th style="{head}text-align:left">策略</th>
         <th style="{head}text-align:left">命中前区</th>
         <th style="{head}text-align:left">命中后区</th>
-      </tr></thead>
-      <tbody>{rows}</tbody>
-    </table>'''
-
-
-def _build_history_ranking_html(hist, pred=None, limit=10):
-    """历史累计命中排行 Top N（按中奖奖金总和排序，含本期推荐号码）"""
-    records = hist.get("predictions_history", []) if hist else []
-    if not records:
-        return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
-
-    stats = _collect_ranking_stats(records)
-    dense_cell = "padding:3px 4px;font-size:10px;line-height:1.3;white-space:nowrap;"
-    dense_head = "padding:3px 4px;color:#64748b;font-size:9px;font-weight:600;background:#f8fafc;white-space:nowrap;"
-
-    # 当前预测：按 模型+策略 查最新推荐号码；G编号用于策略简写
-    current = {}
-    for m in (pred or {}).get("models", []):
-        for g in m.get("predictions", []):
-            current[(m.get("model_id"), g.get("strategy"))] = g
-    group_map = _build_group_map(pred)
-
-    # 按 中奖奖金总和 → 总命中 → 期数 → 累计后区 排序
-    hist_arr = sorted(
-        stats.values(),
-        key=lambda x: (x["prize"], x["total"], x["games"], x["totalBack"]),
-        reverse=True,
-    )
-    hist_top = hist_arr[:limit]
-
-    rows = ""
-    for i, r in enumerate(hist_top):
-        bg = _row_bg(i)
-        mid = r.get("model_id")
-        gid = group_map.get(mid, {}).get(r["strategy"])
-        label = (f'{_short_model_name(mid, r["model"])}·{gid}' if gid
-                 else f'{_short_model_name(mid, r["model"])}·{r["strategy"][:4]}')
-        group = current.get((mid, r["strategy"]))
-        if group:
-            fronts = "".join(_ball(b, "front", size=16, font_size=8) for b in group.get("front_balls", []))
-            backs = "".join(_ball(b, "back", size=16, font_size=8) for b in group.get("back_balls", []))
-            numbers = f'{fronts}<span style="color:#94a3b8;margin:0 1px">|</span>{backs}'
-        else:
-            numbers = '<span style="color:#94a3b8">—</span>'
-        fb = (f'<span style="color:#ef4444;font-weight:600">{r["totalFront"]}球</span>'
-              f'<span style="color:#94a3b8"> / </span>'
-              f'<span style="color:#3b82f6;font-weight:600">{r["totalBack"]}球</span>')
-        prize_color = "#059669" if r["prize"] > 0 else "#94a3b8"
-        rows += f'''
-        <tr style="background:{bg}">
-          <td style="{dense_cell}text-align:center;font-weight:700">{_medal(i)}</td>
-          <td style="{dense_cell}font-weight:600;color:#0f172a">{label}</td>
-          <td style="{dense_cell}">{numbers}</td>
-          <td style="{dense_cell}text-align:center;color:#475569">{r["best"]}</td>
-          <td style="{dense_cell}text-align:center">{fb}</td>
-          <td style="{dense_cell}text-align:center;color:#475569">{r["games"]}</td>
-          <td style="{dense_cell}text-align:center;color:{prize_color};font-weight:700">¥{r["prize"]:,}</td>
-        </tr>'''
-
-    return f'''
-    <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-bottom:12px">
-      <thead><tr style="background:#f8fafc">
-        <th style="{dense_head}text-align:center">#</th>
-        <th style="{dense_head}text-align:left">模型·策略</th>
-        <th style="{dense_head}text-align:left">推荐号码</th>
-        <th style="{dense_head}text-align:center">最高</th>
-        <th style="{dense_head}text-align:center">前/后</th>
-        <th style="{dense_head}text-align:center">期数</th>
-        <th style="{dense_head}text-align:center">中奖奖金总和</th>
       </tr></thead>
       <tbody>{rows}</tbody>
     </table>'''
@@ -1252,12 +1427,12 @@ def build_html_digest(data, warnings, generated_at, commit_info=None, inline_ima
         {_build_latest_draw_html(latest, nd)}
         {_SECTION.format("🏆 最新一期 Top 8")}
         {_build_latest_ranking_html(hist, limit=8)}
-        {_SECTION.format("📈 历史累计排行 Top 8（按中奖奖金）")}
-        {_build_history_ranking_html(hist, pred, limit=8)}
         {_SECTION.format("💰 最奖排序 Top 5")}
         {_build_prize_ranking_html(hist, pred, limit=5)}
-        {_SECTION.format("⚡ 极3组合 Top 8")}
-        {_build_extreme3_combo_html(hist, pred, limit=8)}
+        {_SECTION.format("🏅 最奖组合 Top 5")}
+        {_build_prize_combo_html(hist, pred, limit=5)}
+        {_SECTION.format("🎯 胆拖组合")}
+        {_build_dan_tuo_combo_html(pred, hist, lh)}
         {_SECTION.format("🤖 AI 全部预测")}
         {_build_predictions_html(pred, latest_period, next_period, hist)}
       </div>
