@@ -841,6 +841,11 @@ DAN_TUO_FRONT_TUO = 4
 DAN_TUO_BACK_DAN = 1
 DAN_TUO_BACK_TUO = 4
 
+# 选号评分窗口与权重：全量数据(7) : 近 10 期数据(3)
+DAN_TUO_RECENT_PERIODS = 10
+DAN_TUO_FULL_WEIGHT = 7
+DAN_TUO_RECENT_WEIGHT = 3
+
 # 胆拖组合的 ≥5/≥6 次数与奖金总和从该期开始累计（不再统计此前历史）
 DAN_TUO_STATS_START_PERIOD = "26148"
 
@@ -856,13 +861,18 @@ def _num_masks_over_draws(draws, pool_size, key):
     return masks
 
 
-def _recent_ball_freq(draws, key, periods=30):
-    """近期开奖中各号码出现次数，用于候选池补足。"""
+def _recent_ball_freq(draws, key, periods=DAN_TUO_RECENT_PERIODS):
+    """近期（默认近 10 期）开奖中各号码出现次数，用于候选池补足。"""
     freq = {}
     for draw in draws[:periods]:
         for b in draw.get(key, []):
             freq[b] = freq.get(b, 0) + 1
     return freq
+
+
+def _recent_window_mask(draw_count):
+    """最新在前的开奖列表中，最近 10 期的期号位图。"""
+    return (1 << min(DAN_TUO_RECENT_PERIODS, draw_count)) - 1
 
 
 def _subset_exact_hit_masks(nums, num_masks, all_mask):
@@ -933,10 +943,11 @@ def _dan_tuo_pools(model, records, recent_front, recent_back):
 
 
 def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
-                          all_mask, recent_front, recent_back):
+                          all_mask, recent_mask, recent_front, recent_back):
     """为单个模型穷举前区 4 胆 4 托 + 后区 1 胆 4 托。
 
-    以历史开奖回测，按 ≥6 球次数 → ≥5 球次数 → ≥4 球次数 最大化选取。
+    以历史开奖回测打分：全量数据权重 7 + 近 10 期权重 3，
+    按 加权≥6球次数 → 加权≥5球次数 → 加权≥4球次数 最大化选取。
     """
     front_pool, back_pool = _dan_tuo_pools(
         model, records, recent_front, recent_back
@@ -981,19 +992,23 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
             f3 = d4 | d3 | (d2 & tuo_any)
             f2 = d4 | d3 | d2 | (d1 & tuo_any)
             for back_dan, b0, b1, b2 in back_options:
-                ge6 = (b1 & f5).bit_count() + (b2 & f4).bit_count()
-                ge5 = ((b0 & f5).bit_count() + (b1 & f4).bit_count()
-                       + (b2 & f3).bit_count())
-                ge4 = ((b0 & f4).bit_count() + (b1 & f3).bit_count()
-                       + (b2 & f2).bit_count())
-                score = (ge6, ge5, ge4)
+                m6 = (b1 & f5) | (b2 & f4)
+                m5 = (b0 & f5) | (b1 & f4) | (b2 & f3)
+                m4 = (b0 & f4) | (b1 & f3) | (b2 & f2)
+                w6 = (DAN_TUO_FULL_WEIGHT * m6.bit_count()
+                      + DAN_TUO_RECENT_WEIGHT * (m6 & recent_mask).bit_count())
+                w5 = (DAN_TUO_FULL_WEIGHT * m5.bit_count()
+                      + DAN_TUO_RECENT_WEIGHT * (m5 & recent_mask).bit_count())
+                w4 = (DAN_TUO_FULL_WEIGHT * m4.bit_count()
+                      + DAN_TUO_RECENT_WEIGHT * (m4 & recent_mask).bit_count())
+                score = (w6, w5, w4)
                 if best is None or score > best[0]:
                     best = (score, sorted(dan_combo, key=int),
                             sorted(tuo_combo, key=int), back_dan)
 
     if best is None:
         return None
-    (ge6, ge5, ge4), front_dan, front_tuo, back_dan = best
+    _, front_dan, front_tuo, back_dan = best
     back_tuo = sorted((b for b in back_pool if b != back_dan), key=int)
     return {
         "model_id": model.get("model_id", ""),
@@ -1002,9 +1017,6 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
         "front_tuo": front_tuo,
         "back_dan": [back_dan],
         "back_tuo": back_tuo,
-        "ge6": ge6,
-        "ge5": ge5,
-        "ge4": ge4,
     }
 
 
@@ -1052,6 +1064,7 @@ def _dan_tuo_history_stats(records, draws):
         prior_records = [r for r in records
                          if _period_num(r.get("target_period")) < target_num]
         all_mask = (1 << len(prior_draws)) - 1
+        recent_mask = _recent_window_mask(len(prior_draws))
         front_masks = _num_masks_over_draws(prior_draws, 35, "front_balls")
         back_masks = _num_masks_over_draws(prior_draws, 12, "back_balls")
         recent_front = _recent_ball_freq(prior_draws, "front_balls")
@@ -1061,7 +1074,7 @@ def _dan_tuo_history_stats(records, draws):
             model_id = model.get("model_id") or model.get("model_name", "—")
             pick = _select_dan_tuo_combo(
                 model, prior_records, prior_draws, front_masks, back_masks,
-                all_mask, recent_front, recent_back,
+                all_mask, recent_mask, recent_front, recent_back,
             )
             if not pick:
                 continue
@@ -1094,6 +1107,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
     records = (hist or {}).get("predictions_history", []) or []
     history_stats = _dan_tuo_history_stats(records, draws)
     all_mask = (1 << len(draws)) - 1
+    recent_mask = _recent_window_mask(len(draws))
     front_masks = _num_masks_over_draws(draws, 35, "front_balls")
     back_masks = _num_masks_over_draws(draws, 12, "back_balls")
     recent_front = _recent_ball_freq(draws, "front_balls")
@@ -1103,7 +1117,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
     for order, model in enumerate(models):
         pick = _select_dan_tuo_combo(
             model, records, draws, front_masks, back_masks, all_mask,
-            recent_front, recent_back,
+            recent_mask, recent_front, recent_back,
         )
         if pick:
             st = history_stats.get(pick["model_id"], {})
@@ -1144,7 +1158,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近期开奖补足）· ≥5球/≥6球次数与奖金总和自第 {DAN_TUO_STATS_START_PERIOD} 期起累计（不再统计此前历史）· 奖金按 16 注逐注累计（一/二等奖按 500万/10万估算）· 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序
+      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近10期开奖补足）· 选号评分按 全量数据:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} 加权（≥6→≥5→≥4球次数）· ≥5球/≥6球次数与奖金总和自第 {DAN_TUO_STATS_START_PERIOD} 期起累计（不再统计此前历史）· 奖金按 16 注逐注累计（一/二等奖按 500万/10万估算）· 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
