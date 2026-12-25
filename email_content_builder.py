@@ -841,6 +841,9 @@ DAN_TUO_FRONT_TUO = 4
 DAN_TUO_BACK_DAN = 1
 DAN_TUO_BACK_TUO = 4
 
+# 胆拖组合的 ≥5/≥6 次数与奖金总和从该期开始累计（不再统计此前历史）
+DAN_TUO_STATS_START_PERIOD = "26148"
+
 
 def _num_masks_over_draws(draws, pool_size, key):
     """每个号码在历史开奖中的出现位图（第 i 位 = 第 i 期命中）。"""
@@ -1005,6 +1008,80 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
     }
 
 
+def _period_num(period):
+    s = str(period or "")
+    return int(s) if s.isdigit() else 0
+
+
+def _score_dan_tuo_against_draw(pick, actual_front, actual_back):
+    """单期胆拖对开奖结果：返回 (16 注最高总命中, 16 注总奖金)。"""
+    actual_front = set(actual_front)
+    actual_back = set(actual_back)
+    dan_hit = len(set(pick["front_dan"]) & actual_front)
+    back_dan_hit = 1 if pick["back_dan"][0] in actual_back else 0
+    best_total = 0
+    prize = 0
+    for ft in pick["front_tuo"]:
+        fh = dan_hit + (1 if ft in actual_front else 0)
+        for bt in pick["back_tuo"]:
+            bh = back_dan_hit + (1 if bt in actual_back else 0)
+            prize += calculate_prize(fh, bh)
+            best_total = max(best_total, fh + bh)
+    return best_total, prize
+
+
+def _dan_tuo_history_stats(records, draws):
+    """统计起始期起各模型胆拖组合的 ≥4/≥5/≥6 次数与奖金总和。
+
+    仅统计期号 >= DAN_TUO_STATS_START_PERIOD 且已开奖的归档记录；
+    每期组合按该期归档预测且仅用该期之前开奖数据重新推算。
+    """
+    start = _period_num(DAN_TUO_STATS_START_PERIOD)
+    stats = {}
+    for rec in records:
+        target_num = _period_num(rec.get("target_period"))
+        if target_num < start:
+            continue
+        actual = rec.get("actual_result") or {}
+        actual_front = actual.get("front_balls", [])
+        actual_back = actual.get("back_balls", [])
+        if not actual_front or not actual_back:
+            continue
+
+        prior_draws = [d for d in draws if _period_num(d.get("period")) < target_num]
+        prior_records = [r for r in records
+                         if _period_num(r.get("target_period")) < target_num]
+        all_mask = (1 << len(prior_draws)) - 1
+        front_masks = _num_masks_over_draws(prior_draws, 35, "front_balls")
+        back_masks = _num_masks_over_draws(prior_draws, 12, "back_balls")
+        recent_front = _recent_ball_freq(prior_draws, "front_balls")
+        recent_back = _recent_ball_freq(prior_draws, "back_balls")
+
+        for model in rec.get("models", []):
+            model_id = model.get("model_id") or model.get("model_name", "—")
+            pick = _select_dan_tuo_combo(
+                model, prior_records, prior_draws, front_masks, back_masks,
+                all_mask, recent_front, recent_back,
+            )
+            if not pick:
+                continue
+            st = stats.setdefault(model_id, {
+                "ge4": 0, "ge5": 0, "ge6": 0, "prize": 0, "games": 0,
+            })
+            best_total, prize = _score_dan_tuo_against_draw(
+                pick, actual_front, actual_back
+            )
+            st["games"] += 1
+            st["prize"] += prize
+            if best_total >= 4:
+                st["ge4"] += 1
+            if best_total >= 5:
+                st["ge5"] += 1
+            if best_total >= 6:
+                st["ge6"] += 1
+    return stats
+
+
 def _build_dan_tuo_combo_html(pred, hist, lh):
     """胆拖组合 — 每种模型推荐一组：前区 4 胆 4 托 + 后区 1 胆 4 托。"""
     models = (pred or {}).get("models", []) or []
@@ -1015,6 +1092,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无开奖历史，无法回测胆拖组合)</p>'
 
     records = (hist or {}).get("predictions_history", []) or []
+    history_stats = _dan_tuo_history_stats(records, draws)
     all_mask = (1 << len(draws)) - 1
     front_masks = _num_masks_over_draws(draws, 35, "front_balls")
     back_masks = _num_masks_over_draws(draws, 12, "back_balls")
@@ -1028,13 +1106,18 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
             recent_front, recent_back,
         )
         if pick:
+            st = history_stats.get(pick["model_id"], {})
+            pick["ge6"] = st.get("ge6", 0)
+            pick["ge5"] = st.get("ge5", 0)
+            pick["ge4"] = st.get("ge4", 0)
+            pick["prize"] = st.get("prize", 0)
             pick["order"] = order
             results.append(pick)
     if not results:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无可生成的胆拖组合)</p>'
 
-    # 按 ≥6球次数 → ≥5球次数 → ≥4球次数 降序，同分保持模型原顺序
-    results.sort(key=lambda r: (-r["ge6"], -r["ge5"], -r["ge4"], r["order"]))
+    # 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序，同分保持模型原顺序
+    results.sort(key=lambda r: (-r["ge6"], -r["ge5"], -r["prize"], r["order"]))
 
     cell = "padding:4px 5px;font-size:10px;line-height:1.4;vertical-align:middle;"
     head = "padding:4px 5px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;white-space:nowrap;"
@@ -1046,6 +1129,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         bd = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_dan"])
         bt = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_tuo"])
         label = _short_model_name(r["model_id"], r["model_name"])
+        prize_color = "#059669" if r["prize"] > 0 else "#94a3b8"
         body += f'''
         <tr style="background:{bg}">
           <td style="{cell}font-weight:700;color:#0f172a;white-space:nowrap">{label}</td>
@@ -1053,13 +1137,14 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
           <td style="{cell}white-space:nowrap">{ft}</td>
           <td style="{cell}white-space:nowrap">{bd}</td>
           <td style="{cell}white-space:nowrap">{bt}</td>
+          <td style="{cell}text-align:center;color:{prize_color};font-weight:700;white-space:nowrap">¥{r["prize"]:,}</td>
           <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["ge5"]}次</td>
           <td style="{cell}text-align:center;color:#059669;font-weight:700;white-space:nowrap">{r["ge6"]}次</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近期开奖补足）· 基于历史 {len(draws)} 期开奖回测，按 ≥6球次数 → ≥5球次数 降序
+      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近期开奖补足）· ≥5球/≥6球次数与奖金总和自第 {DAN_TUO_STATS_START_PERIOD} 期起累计（不再统计此前历史）· 奖金按 16 注逐注累计（一/二等奖按 500万/10万估算）· 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -1068,6 +1153,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         <th style="{head}text-align:left">前区拖</th>
         <th style="{head}text-align:left">后区胆</th>
         <th style="{head}text-align:left">后区拖</th>
+        <th style="{head}text-align:center">奖金总和</th>
         <th style="{head}text-align:center">≥5球</th>
         <th style="{head}text-align:center">≥6球</th>
       </tr></thead>
