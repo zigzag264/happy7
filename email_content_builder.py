@@ -181,7 +181,7 @@ def calculate_prize(front_hit, back_hit):
 
 
 def _build_prize_ranking_html(hist, pred=None, limit=5):
-    """最奖排序 — 按「模型+策略」汇总历史累计预测奖金总数及 5/4/≥3 球次数、期数、最高，取 Top N（每模型仅保留一条）。"""
+    """最奖排序 — 按累计奖金取 Top N（每模型仅保留最高策略）。"""
     records = (hist or {}).get("predictions_history", []) or []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
@@ -264,7 +264,7 @@ def _build_prize_ranking_html(hist, pred=None, limit=5):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      按「模型+策略」累计奖金降序，每模型仅保留最高策略，取 Top {limit} · 一/二等奖按 500万/10万 估算 · 5/4/3 = 命中5球/4球/≥3球次数
+      按累计奖金降序，每模型取最高策略 · 5/4/3 = 5/4/≥3球次数
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -390,7 +390,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", hist=None):
     return f'''
     {warn}
     <div style="font-size:10px;color:#64748b;margin-bottom:8px;line-height:1.5">
-      目标期号: {pred.get("target_period","")} · 模型数: {len(pred["models"])} · 按累计奖金降序 · 奖金/花费每组每期 2 元（一/二等奖按 500万/10万 估算）
+      目标期号 {pred.get("target_period","")} · {len(pred["models"])} 个模型 · 按累计奖金降序 · 每组每期 ¥2（一/二等奖按 500万/10万估算）
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#eff6ff">
@@ -665,9 +665,7 @@ def _build_best_combo_html(hist, pred=None, limit=10, front_threshold=4):
 
 
 def _build_prize_combo_html(hist, pred=None, limit=5, threshold=3):
-    """最奖组合 — 两两合并两个「模型+策略」号码并去重，
-    单期总命中 ≥threshold 参与入选，按 ≥5次数/≥4次数/去重最高取 Top N。
-    """
+    """最奖组合 — 两两合并「模型+策略」号码去重回测，取 Top N。"""
     records = hist.get("predictions_history", []) if hist else []
     if not records:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无命中记录)</p>'
@@ -820,7 +818,7 @@ def _build_prize_combo_html(hist, pred=None, limit=5, threshold=3):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px">
-      两两合并去重 · Top {limit} · 号码为{target_text}预测
+      两两合并去重 · {target_text}预测
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -908,11 +906,7 @@ def _model_history_freq(model_id, records, key):
 
 
 def _dan_tuo_pools(model, records, recent_front, recent_back):
-    """构造模型的胆拖候选池：前区至少 8 个，后区恰好 5 个。
-
-    优先使用该模型本期预测过的号码；不足时按模型历史预测频次、近期开奖
-    频次依次补足（后区超过 5 个时按同样优先级保留前 5 个）。
-    """
+    """构造胆拖候选池：前区至少 8 个，后区恰好 5 个。"""
     model_id = model.get("model_id", "")
     groups = model.get("predictions", [])
     pools = []
@@ -944,11 +938,7 @@ def _dan_tuo_pools(model, records, recent_front, recent_back):
 
 def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
                           all_mask, recent_mask, recent_front, recent_back):
-    """为单个模型穷举前区 4 胆 4 托 + 后区 1 胆 4 托。
-
-    以历史开奖回测打分：全量数据权重 7 + 近 10 期权重 3，
-    按 加权≥6球次数 → 加权≥5球次数 → 加权≥4球次数 最大化选取。
-    """
+    """穷举 4胆4托 + 1胆4托，按 7:3 加权回测选最优。"""
     front_pool, back_pool = _dan_tuo_pools(
         model, records, recent_front, recent_back
     )
@@ -957,7 +947,7 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
     if len(front_pool) < need_front or len(back_pool) < need_back:
         return None
 
-    # 前区：所有 4 码组合 → 恰好命中 0..4 球的期号位图
+    # 前区 4 码组合 → 恰好命中 0..4 球的期号位图
     pos = {b: i for i, b in enumerate(front_pool)}
     front_subs = []
     for combo in combinations(front_pool, DAN_TUO_FRONT_DAN):
@@ -967,7 +957,7 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
         exact = _subset_exact_hit_masks(combo, front_masks, all_mask)
         front_subs.append((bits, combo, exact))
 
-    # 后区：5 个候选里任选 1 个作胆、其余 4 个作托 → 命中 0/1/2 球位图
+    # 后区 1 胆 4 托 → 命中 0/1/2 球位图
     back_options = []
     for back_dan in back_pool:
         dan_mask = back_masks.get(back_dan, 0)
@@ -1043,11 +1033,7 @@ def _score_dan_tuo_against_draw(pick, actual_front, actual_back):
 
 
 def _dan_tuo_history_stats(records, draws):
-    """统计起始期起各模型胆拖组合的 ≥4/≥5/≥6 次数与奖金总和。
-
-    仅统计期号 >= DAN_TUO_STATS_START_PERIOD 且已开奖的归档记录；
-    每期组合按该期归档预测且仅用该期之前开奖数据重新推算。
-    """
+    """统计起始期起各模型胆拖的 ≥4/≥5/≥6 次数与奖金总和。"""
     start = _period_num(DAN_TUO_STATS_START_PERIOD)
     stats = {}
     for rec in records:
@@ -1158,7 +1144,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      每模型一组 · 前区 4 胆 4 托 + 后区 1 胆 4 托（共 16 注）· 号码取自该模型本期预测（不足按历史预测/近10期开奖补足）· 选号评分按 全量数据:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} 加权（≥6→≥5→≥4球次数）· ≥5球/≥6球次数与奖金总和自第 {DAN_TUO_STATS_START_PERIOD} 期起累计（不再统计此前历史）· 奖金按 16 注逐注累计（一/二等奖按 500万/10万估算）· 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序
+      前区 4胆4托 + 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 按 ≥6球 → ≥5球 → 奖金 降序
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
