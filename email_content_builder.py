@@ -676,7 +676,7 @@ DAN_TUO_RECENT_PERIODS = 10
 DAN_TUO_FULL_WEIGHT = 7
 DAN_TUO_RECENT_WEIGHT = 3
 
-# 胆拖组合的 ≥5/≥6 次数与奖金总和从该期开始累计（不再统计此前历史）
+# 胆拖组合的 ≥5 次数、总球数与奖金总和从该期开始累计（不再统计此前历史）
 DAN_TUO_STATS_START_PERIOD = "26148"
 
 
@@ -865,7 +865,7 @@ def _score_dan_tuo_against_draw(pick, actual_front, actual_back):
 
 
 def _dan_tuo_history_stats(records, draws):
-    """统计起始期起各模型胆拖的 ≥4/≥5/≥6 次数与奖金总和。"""
+    """统计起始期起各模型胆拖的 ≥4/≥5 次数、总球数（单期最高命中累计）与奖金总和。"""
     start = _period_num(DAN_TUO_STATS_START_PERIOD)
     stats = {}
     for rec in records:
@@ -897,19 +897,18 @@ def _dan_tuo_history_stats(records, draws):
             if not pick:
                 continue
             st = stats.setdefault(model_id, {
-                "ge4": 0, "ge5": 0, "ge6": 0, "prize": 0, "games": 0,
+                "ge4": 0, "ge5": 0, "total": 0, "prize": 0, "games": 0,
             })
             best_total, prize = _score_dan_tuo_against_draw(
                 pick, actual_front, actual_back
             )
             st["games"] += 1
+            st["total"] += best_total
             st["prize"] += prize
             if best_total >= 4:
                 st["ge4"] += 1
             if best_total >= 5:
                 st["ge5"] += 1
-            if best_total >= 6:
-                st["ge6"] += 1
     return stats
 
 
@@ -939,17 +938,18 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         )
         if pick:
             st = history_stats.get(pick["model_id"], {})
-            pick["ge6"] = st.get("ge6", 0)
             pick["ge5"] = st.get("ge5", 0)
             pick["ge4"] = st.get("ge4", 0)
+            pick["total"] = st.get("total", 0)
+            pick["games"] = st.get("games", 0)
             pick["prize"] = st.get("prize", 0)
             pick["order"] = order
             results.append(pick)
     if not results:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无可生成的胆拖组合)</p>'
 
-    # 按 ≥6球次数 → ≥5球次数 → 奖金总和 降序，同分保持模型原顺序
-    results.sort(key=lambda r: (-r["ge6"], -r["ge5"], -r["prize"], r["order"]))
+    # 按 ≥5球次数 → 总球数 → 奖金总和 降序，同分保持模型原顺序
+    results.sort(key=lambda r: (-r["ge5"], -r["total"], -r["prize"], r["order"]))
 
     cell = "padding:4px 5px;font-size:10px;line-height:1.4;vertical-align:middle;"
     head = "padding:4px 5px;color:#64748b;font-size:10px;font-weight:600;background:#f8fafc;white-space:nowrap;"
@@ -969,14 +969,13 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
           <td style="{cell}white-space:nowrap">{ft}</td>
           <td style="{cell}white-space:nowrap">{bd}</td>
           <td style="{cell}white-space:nowrap">{bt}</td>
-          <td style="{cell}text-align:center;color:{prize_color};font-weight:700;white-space:nowrap">¥{r["prize"]:,}</td>
+          <td style="{cell}text-align:center;color:#475569;white-space:nowrap"><span style="font-weight:600">{r["total"]}球</span><span style="color:#94a3b8"> / </span>{r["games"]}期<span style="color:#94a3b8"> / </span><span style="color:{prize_color};font-weight:700">¥{r["prize"]:,}</span></td>
           <td style="{cell}text-align:center;color:#475569;white-space:nowrap">{r["ge5"]}次</td>
-          <td style="{cell}text-align:center;color:#059669;font-weight:700;white-space:nowrap">{r["ge6"]}次</td>
         </tr>'''
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      前区 4胆4托 + 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 按 ≥6球 → ≥5球 → 奖金 降序
+      前区 4胆4托 + 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 总球数为单期16注最高命中球数累计 · 按 ≥5球 → 总球数 → 总金额 降序
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
@@ -985,9 +984,8 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         <th style="{head}text-align:left">前区拖</th>
         <th style="{head}text-align:left">后区胆</th>
         <th style="{head}text-align:left">后区拖</th>
-        <th style="{head}text-align:center">奖金总和</th>
+        <th style="{head}text-align:center">总球数/期数/总金额</th>
         <th style="{head}text-align:center">≥5球</th>
-        <th style="{head}text-align:center">≥6球</th>
       </tr></thead>
       <tbody>{body}</tbody>
     </table>'''
