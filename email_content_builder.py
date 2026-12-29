@@ -737,10 +737,15 @@ def _model_history_freq(model_id, records, key):
     return freq
 
 
-def _dan_tuo_pools(model, records, recent_front, recent_back):
-    """构造胆拖候选池：前区至少 8 个，后区恰好 5 个。"""
+def _dan_tuo_pools(model, records, recent_front, recent_back, prev_front=None):
+    """构造胆拖候选池。
+
+    前区：上期前区号码全部保留为候选（取 1 胆 1 托），其余号码仅从上期
+    号码之外选取（取 3 胆 3 托，至少 6 个）；后区恰好 5 个（策略不变）。
+    """
     model_id = model.get("model_id", "")
     groups = model.get("predictions", [])
+    prev_front = set(prev_front or [])
     pools = []
     for key, pool_size, recent, target in (
         ("front", 35, recent_front, DAN_TUO_FRONT_DAN + DAN_TUO_FRONT_TUO),
@@ -756,6 +761,18 @@ def _dan_tuo_pools(model, records, recent_front, recent_back):
             return (-cur_freq.get(b, 0), -hist_freq.get(b, 0),
                     -recent.get(b, 0), int(b))
 
+        if key == "front" and prev_front:
+            # 上期号码全部保留；其余只从上期号码之外选，不足 6 个时按 rank 补足
+            outside = {b for b in cur_freq if b not in prev_front}
+            need_outside = (DAN_TUO_FRONT_DAN - 1) + (DAN_TUO_FRONT_TUO - 1)
+            if len(outside) < need_outside:
+                extras = [f"{i:02d}" for i in range(1, pool_size + 1)
+                          if f"{i:02d}" not in prev_front and f"{i:02d}" not in outside]
+                extras.sort(key=rank)
+                outside.update(extras[:need_outside - len(outside)])
+            pools.append(sorted(prev_front | outside, key=int))
+            continue
+
         pool = set(cur_freq)
         if len(pool) < target:
             extras = [f"{i:02d}" for i in range(1, pool_size + 1)
@@ -770,9 +787,13 @@ def _dan_tuo_pools(model, records, recent_front, recent_back):
 
 def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
                           all_mask, recent_mask, recent_front, recent_back):
-    """穷举 4胆4托 + 1胆4托，按 7:3 加权回测选最优。"""
+    """穷举前区 4胆4托（上期 1 胆 1 托 + 非上期 3 胆 3 托）+ 后区 1胆4托，
+    按 7:3 加权回测选最优。"""
+    prev_front = set(draws[0].get("front_balls", [])) if draws else set()
+    if prev_front and len(prev_front) < 2:
+        return None
     front_pool, back_pool = _dan_tuo_pools(
-        model, records, recent_front, recent_back
+        model, records, recent_front, recent_back, prev_front
     )
     need_front = DAN_TUO_FRONT_DAN + DAN_TUO_FRONT_TUO
     need_back = DAN_TUO_BACK_DAN + DAN_TUO_BACK_TUO
@@ -783,6 +804,8 @@ def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
     pos = {b: i for i, b in enumerate(front_pool)}
     front_subs = []
     for combo in combinations(front_pool, DAN_TUO_FRONT_DAN):
+        if prev_front and sum(1 for b in combo if b in prev_front) != 1:
+            continue
         bits = 0
         for b in combo:
             bits |= 1 << pos[b]
@@ -975,7 +998,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      前区 4胆4托 + 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 总球数为单期16注最高命中球数累计 · 按 ≥5球 → 总球数 → 总金额 降序
+      前区 4胆4托（上期取 1胆1托 + 上期之外取 3胆3托）+ 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 总球数为单期16注最高命中球数累计 · 按 ≥5球 → 总球数 → 总金额 降序
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
