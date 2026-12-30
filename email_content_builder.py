@@ -679,6 +679,12 @@ DAN_TUO_RECENT_WEIGHT = 3
 # 胆拖组合的 ≥5 次数、总球数与奖金总和从该期开始累计（不再统计此前历史）
 DAN_TUO_STATS_START_PERIOD = "26148"
 
+# 胆拖前区策略变体：new = 上期 1胆1托 + 非上期 3胆3托；old = 原策略（不限上期比例）
+# 以下模型同时保留两种策略，其余模型仅使用新策略
+DAN_TUO_DUAL_MODELS = {"monte-carlo", "ensemble-ml"}
+DAN_TUO_VARIANTS = ("new", "old")
+DAN_TUO_VARIANT_LABELS = {"new": "新策略", "old": "原策略"}
+
 
 def _num_masks_over_draws(draws, pool_size, key):
     """每个号码在历史开奖中的出现位图（第 i 位 = 第 i 期命中）。"""
@@ -786,11 +792,15 @@ def _dan_tuo_pools(model, records, recent_front, recent_back, prev_front=None):
 
 
 def _select_dan_tuo_combo(model, records, draws, front_masks, back_masks,
-                          all_mask, recent_mask, recent_front, recent_back):
-    """穷举前区 4胆4托（上期 1 胆 1 托 + 非上期 3 胆 3 托）+ 后区 1胆4托，
-    按 7:3 加权回测选最优。"""
-    prev_front = set(draws[0].get("front_balls", [])) if draws else set()
-    if prev_front and len(prev_front) < 2:
+                          all_mask, recent_mask, recent_front, recent_back,
+                          use_prev_constraint=True):
+    """穷举前区 4胆4托 + 后区 1胆4托，按 7:3 加权回测选最优。
+
+    use_prev_constraint=True（新策略）：前区上期 1 胆 1 托 + 非上期 3 胆 3 托；
+    use_prev_constraint=False（原策略）：不限制上期号码比例。
+    """
+    prev_front = set(draws[0].get("front_balls", [])) if (use_prev_constraint and draws) else set()
+    if use_prev_constraint and prev_front and len(prev_front) < 2:
         return None
     front_pool, back_pool = _dan_tuo_pools(
         model, records, recent_front, recent_back, prev_front
@@ -913,25 +923,28 @@ def _dan_tuo_history_stats(records, draws):
 
         for model in rec.get("models", []):
             model_id = model.get("model_id") or model.get("model_name", "—")
-            pick = _select_dan_tuo_combo(
-                model, prior_records, prior_draws, front_masks, back_masks,
-                all_mask, recent_mask, recent_front, recent_back,
-            )
-            if not pick:
-                continue
-            st = stats.setdefault(model_id, {
-                "ge4": 0, "ge5": 0, "total": 0, "prize": 0, "games": 0,
-            })
-            best_total, prize = _score_dan_tuo_against_draw(
-                pick, actual_front, actual_back
-            )
-            st["games"] += 1
-            st["total"] += best_total
-            st["prize"] += prize
-            if best_total >= 4:
-                st["ge4"] += 1
-            if best_total >= 5:
-                st["ge5"] += 1
+            variants = DAN_TUO_VARIANTS if model_id in DAN_TUO_DUAL_MODELS else ("new",)
+            for variant in variants:
+                pick = _select_dan_tuo_combo(
+                    model, prior_records, prior_draws, front_masks, back_masks,
+                    all_mask, recent_mask, recent_front, recent_back,
+                    use_prev_constraint=(variant == "new"),
+                )
+                if not pick:
+                    continue
+                st = stats.setdefault((model_id, variant), {
+                    "ge4": 0, "ge5": 0, "total": 0, "prize": 0, "games": 0,
+                })
+                best_total, prize = _score_dan_tuo_against_draw(
+                    pick, actual_front, actual_back
+                )
+                st["games"] += 1
+                st["total"] += best_total
+                st["prize"] += prize
+                if best_total >= 4:
+                    st["ge4"] += 1
+                if best_total >= 5:
+                    st["ge5"] += 1
     return stats
 
 
@@ -955,19 +968,26 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
 
     results = []
     for order, model in enumerate(models):
-        pick = _select_dan_tuo_combo(
-            model, records, draws, front_masks, back_masks, all_mask,
-            recent_mask, recent_front, recent_back,
-        )
-        if pick:
-            st = history_stats.get(pick["model_id"], {})
-            pick["ge5"] = st.get("ge5", 0)
-            pick["ge4"] = st.get("ge4", 0)
-            pick["total"] = st.get("total", 0)
-            pick["games"] = st.get("games", 0)
-            pick["prize"] = st.get("prize", 0)
-            pick["order"] = order
-            results.append(pick)
+        model_id = model.get("model_id") or model.get("model_name", "—")
+        dual = model_id in DAN_TUO_DUAL_MODELS
+        variants = DAN_TUO_VARIANTS if dual else ("new",)
+        for vi, variant in enumerate(variants):
+            pick = _select_dan_tuo_combo(
+                model, records, draws, front_masks, back_masks, all_mask,
+                recent_mask, recent_front, recent_back,
+                use_prev_constraint=(variant == "new"),
+            )
+            if pick:
+                st = history_stats.get((model_id, variant), {})
+                pick["ge5"] = st.get("ge5", 0)
+                pick["ge4"] = st.get("ge4", 0)
+                pick["total"] = st.get("total", 0)
+                pick["games"] = st.get("games", 0)
+                pick["prize"] = st.get("prize", 0)
+                pick["variant"] = variant
+                pick["dual"] = dual
+                pick["order"] = order * 10 + vi
+                results.append(pick)
     if not results:
         return '<p style="color:#94a3b8;font-size:11px;padding:10px">(暂无可生成的胆拖组合)</p>'
 
@@ -984,6 +1004,10 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
         bd = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_dan"])
         bt = "".join(_ball(b, "back", size=16, font_size=8) for b in r["back_tuo"])
         label = _short_model_name(r["model_id"], r["model_name"])
+        if r["dual"]:
+            tag_color = "#3b82f6" if r["variant"] == "new" else "#d97706"
+            label += (f'<span style="color:{tag_color};font-weight:600">'
+                      f'·{DAN_TUO_VARIANT_LABELS[r["variant"]]}</span>')
         prize_color = "#059669" if r["prize"] > 0 else "#94a3b8"
         body += f'''
         <tr style="background:{bg}">
@@ -998,7 +1022,7 @@ def _build_dan_tuo_combo_html(pred, hist, lh):
 
     return f'''
     <div style="font-size:10px;color:#94a3b8;margin-bottom:6px;line-height:1.5">
-      前区 4胆4托（上期取 1胆1托 + 上期之外取 3胆3托）+ 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 总球数为单期16注最高命中球数累计 · 按 ≥5球 → 总球数 → 总金额 降序
+      前区 4胆4托（新策略：上期取 1胆1托 + 上期之外取 3胆3托；原策略：不限制上期号码比例）+ 后区 1胆4托（16 注）· 选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · 统计自第 {DAN_TUO_STATS_START_PERIOD} 期起 · 总球数为单期16注最高命中球数累计 · 按 ≥5球 → 总球数 → 总金额 降序 · 蒙特卡洛/随机森林同时展示原策略与新策略
     </div>
     <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
       <thead><tr style="background:#f8fafc">
